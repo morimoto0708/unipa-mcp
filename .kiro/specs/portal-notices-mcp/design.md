@@ -516,7 +516,7 @@ All tools are registered with `structured_output=False` and `read_only_hint=True
 }}
 ```
 - `portal.status` is `current`, `stale`, or `not_accessed`.
-- Titles, bodies, and file names never appear in the `server` block; failures refer to identifiers.
+- Titles, bodies, and file names never appear in the `server` block; failures refer to identifiers. A requested identifier that does not have the form of one is named by its place, such as `ids[1]`, because a client could send a title.
 - Alert codes: `login_stopped`, `archive_capacity` (current usage and limit), `archive_write_failed`, `survey_reminder` (surveys wait on the portal; the Student answers them there).
 
 | Tool | Arguments | `external_data` |
@@ -531,9 +531,10 @@ All tools are registered with `structured_output=False` and `read_only_hint=True
 - `version` requires exactly one ID and cannot be combined with `force`. `cursor` in `list_notices` cannot be combined with other arguments, because the snapshot fixes the filters.
 - Binary: `EmbeddedResource` with `blob`, or `ImageContent` for images. Its URI is `attachment://{id}/{encoded file name}`.
 - Base64: parts of at most `MAX_TEXT_CHARS`, cut at multiples of 4 characters. The cursor holds the offset and the content hash; a different hash gives `attachment_changed`.
+- A part of the list ends before `MAX_TEXT_CHARS` is exceeded, also if `limit` is higher; `next_cursor` goes on from there.
 - If several notices together exceed `MAX_TEXT_CHARS`, those that do not fit are reported as `response_too_large` and can be requested separately. If one body alone exceeds it, the body is cut, and `body_truncated` and `body_total_chars` say so.
 
-**Error envelope**: the server class overrides `MCPServer.call_tool`. The SDK otherwise returns argument errors without alerts, and logs unexpected exceptions with their message and traceback, which could contain notice text. The override returns `invalid_arguments` with field names, or `internal_error`, and logs only the exception type and code location. Both behaviors were verified with SDK 2.4.1.
+**Error envelope**: the server class overrides `MCPServer.call_tool`. It also refuses arguments that the tool does not have, which the SDK would ignore. The SDK otherwise returns argument errors without alerts, and logs unexpected exceptions with their message and traceback, which could contain notice text. The override returns `invalid_arguments` with field names, or `internal_error`, and logs only the exception type and code location. Both behaviors were verified with SDK 2.4.1.
 
 #### App
 

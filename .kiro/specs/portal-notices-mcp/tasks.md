@@ -205,7 +205,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Requirements: 4.1, 4.6, 4.8, 5.4, 5.7, 5.8, 5.9_
 
 - [ ] 5. Interface and packaging
-- [ ] 5.1 Provide the list and notice tools with the response envelope
+- [x] 5.1 Provide the list and notice tools with the response envelope
   - Put server messages and alerts first and portal content in separate blocks; never put titles or file names in the server part
   - Raise the alert `survey_reminder` while the session remembers a reminder from its latest login
   - Apply the envelope to argument errors and unexpected errors too, and respect the text size limit by naming what was left out

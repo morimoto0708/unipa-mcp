@@ -135,8 +135,18 @@ class ListResult:
     portal: PortalReport
     notices: tuple[ListedNotice, ...]
     total: int  # of all parts
+    cursor: str  # of this part
     next_cursor: str | None
     failures: tuple[Failure, ...] = ()  # notices that an earlier call left marked as read
+
+    def shortened(self, count: int) -> ListResult:
+        """Only the first `count` notices, at least one; the next part goes on after them."""
+        if count >= len(self.notices):
+            return self
+        key, _, offset = self.cursor.rpartition(".")
+        return replace(
+            self, notices=self.notices[:count], next_cursor=f"{key}.{int(offset) + count}"
+        )
 
 
 class Source(StrEnum):
@@ -413,10 +423,9 @@ class NoticeService:
             expires_at=self._clock.monotonic() + _SNAPSHOT_SECONDS,
         )
         key = secrets.token_hex(6)
-        if len(snapshot.notices) > snapshot.limit:
-            self._snapshots[key] = snapshot
-            if len(self._snapshots) > _MAX_SNAPSHOTS:
-                del self._snapshots[next(iter(self._snapshots))]
+        self._snapshots[key] = snapshot
+        if len(self._snapshots) > _MAX_SNAPSHOTS:
+            del self._snapshots[next(iter(self._snapshots))]
         return _part(key, snapshot, 0)
 
     def _further_part(self, cursor: str) -> ListResult:
@@ -1153,6 +1162,7 @@ def _part(key: str, snapshot: _Snapshot, offset: int) -> ListResult:
         portal=snapshot.portal,
         notices=snapshot.notices[offset:end],
         total=total,
+        cursor=f"{key}.{offset}",
         next_cursor=f"{key}.{end}" if end < total else None,
         failures=snapshot.failures,
     )
