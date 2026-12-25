@@ -19,20 +19,25 @@ from notices_mcp.models import (
     CallContext,
     CatalogRecord,
     Certain,
+    Change,
     Clock,
     CursorExpired,
     Deadline,
     ErrorCode,
+    Failure,
     HourlyLimitReached,
     InvalidArguments,
     ListEntry,
     NoticesError,
     PostingStatus,
     SessionExpired,
+    StoredVersion,
+    VersionContent,
 )
 from notices_mcp.pacer import Pacer
 from notices_mcp.session import PortalSession
 
+_MAX_IDS = 10
 _MAX_SNAPSHOTS = 8
 _SNAPSHOT_SECONDS = 30 * 60
 
@@ -88,6 +93,41 @@ class ListResult:
     next_cursor: str | None
 
 
+class Source(StrEnum):
+    ARCHIVE = "archive"
+    PORTAL = "portal"
+
+
+@dataclass(frozen=True, slots=True)
+class NoticeQuery:
+    ids: tuple[str, ...]
+    force: bool = False  # fetch from the portal even what is archived
+    version: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnedNotice:
+    requested_id: str
+    id: str
+    content: VersionContent
+    fetched_at: datetime
+    confirmed_at: datetime  # the last time that the portal showed the same
+    source: Source
+    change: Change | None  # None if nothing was compared
+    version: int | None  # None if it is not archived
+    versions: tuple[tuple[int, datetime], ...]
+    posting_status: PostingStatus
+
+
+@dataclass(frozen=True, slots=True)
+class NoticeResult:
+    """A notice may have a failure as well, for example if only its archived text is left."""
+
+    portal: PortalReport
+    notices: tuple[ReturnedNotice, ...]
+    failures: tuple[Failure, ...]
+
+
 # --- What the service remembers ------------------------------------------------------------
 
 
@@ -123,6 +163,15 @@ class _Listing:
     posted: tuple[_Posted, ...]
     complete: bool
     checked_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class _Wanted:
+    """A valid identifier of a request: of a notice in the catalog, or a provisional one."""
+
+    id: str
+    record: CatalogRecord | None
+    place: _Place | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +273,73 @@ class NoticeService:
         ]
         others.sort(key=lambda record: record.posted_on or date.min, reverse=True)
         return [*map(_listed, posted), *map(_known, others)]
+
+    # --- Notices -----------------------------------------------------------------------------
+
+    async def get_notices(self, query: NoticeQuery) -> NoticeResult:
+        ids = tuple(dict.fromkeys(query.ids))
+        if not 1 <= len(ids) <= _MAX_IDS:
+            raise InvalidArguments(f"ids must have 1 to {_MAX_IDS} identifiers")
+        if query.version is not None and len(ids) > 1:
+            raise InvalidArguments("version needs exactly one identifier")
+        if query.version is not None and query.force:
+            raise InvalidArguments("force cannot be combined with version")
+        found: dict[str, ReturnedNotice] = {}
+        failures: list[Failure] = []
+        for wanted in self._identify(ids, failures):
+            stored = wanted.record and self._archived(wanted.id, wanted.record, query.version)
+            if stored:
+                found[wanted.id] = stored
+            elif query.version is not None:
+                message = "this version does not exist; `versions` of the notice lists all of them"
+                failures.append(Failure(wanted.id, ErrorCode.INVALID_ARGUMENTS, message))
+            else:
+                message = "the notice is not archived"
+                failures.append(Failure(wanted.id, ErrorCode.NOT_COMPLETED, message))
+        portal = PortalReport(PortalStatus.NOT_ACCESSED, self._last_complete_list())
+        notices = tuple(found[each] for each in ids if each in found)
+        return NoticeResult(portal, notices, tuple(failures))
+
+    def _identify(self, ids: Sequence[str], failures: list[Failure]) -> list[_Wanted]:
+        records = {record.id: record for record in self._archive.records()}
+        places = {known.id: place for place, known in self._provisional.items()}
+        known: list[_Wanted] = []
+        for each in ids:
+            if each in records or each in places:
+                known.append(_Wanted(each, records.get(each), places.get(each)))
+            else:
+                message = "no notice has this identifier now; get a valid one from list_notices"
+                failures.append(Failure(each, ErrorCode.UNKNOWN_ID, message))
+        return known
+
+    def _archived(
+        self, requested_id: str, record: CatalogRecord, number: int | None = None
+    ) -> ReturnedNotice | None:
+        if number is not None and number not in dict(self._archive.versions(record.id)):
+            return None
+        version = self._archive.version(record.id, number)
+        return version and self._returned(requested_id, record, version, Source.ARCHIVE)
+
+    def _returned(
+        self,
+        requested_id: str,
+        record: CatalogRecord,
+        version: StoredVersion,
+        source: Source,
+        change: Change | None = None,
+    ) -> ReturnedNotice:
+        return ReturnedNotice(
+            requested_id=requested_id,
+            id=record.id,
+            content=version.content,
+            fetched_at=version.fetched_at,
+            confirmed_at=version.confirmed_at,
+            source=source,
+            change=change,
+            version=version.number,
+            versions=tuple(self._archive.versions(record.id)),
+            posting_status=record.posting_status,
+        )
 
     # --- Portal ------------------------------------------------------------------------------
 

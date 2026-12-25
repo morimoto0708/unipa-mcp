@@ -169,7 +169,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 3.4, 3.8_
   - _Boundary: NoticeService_
   - _Requirements: 2.1, 2.3, 2.4, 2.6, 2.7, 2.8, 2.9, 2.10, 2.12, 5.4, 8.6, 8.8_
-- [ ] 4.2 Return archived notices and versions
+- [x] 4.2 Return archived notices and versions
   - Return archived content by default and earlier versions on request, with the existing versions and the attachment information
   - Report unknown identifiers, too many identifiers, and invalid combinations, and still return the valid notices where possible
   - Done when tests show archived notices, an earlier version, and each invalid input, all without a portal request
