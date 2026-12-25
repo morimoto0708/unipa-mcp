@@ -152,6 +152,8 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
 
 **Assumed, to be confirmed in 6.5**: several notices can be opened one after the other without a fresh list in between, several can be restored from one fresh list, and the list shows the same title as the detail (a shortened title would end as `identity_mismatch`). A wrong assumption is noticed by the server and reported; it does not lead to wrong content.
 
+On the titles, the Student saw in the browser that the list shortens them with an ellipsis only in a narrow window, and that no title is shortened at full width. So the shortening most likely comes from the style of the page, and the HTML has the whole title. Not seen: a title too long for the full width.
+
 **Deviations from the design**, now changed there: an expired session is a page kind of its own; each file takes two requests; sizes come from the list of files, not from response headers.
 
 ### Unread behavior in public manuals
