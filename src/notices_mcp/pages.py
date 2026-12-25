@@ -10,11 +10,19 @@ from dataclasses import dataclass
 from datetime import date
 from enum import Enum
 from functools import lru_cache
-from html import unescape
+from html import escape, unescape
 
 from bs4 import BeautifulSoup, Tag
+from bs4.element import NavigableString
 
-from notices_mcp.models import AttachmentLink, ListEntry, PageStructureError, PortalList
+from notices_mcp.models import (
+    AttachmentLink,
+    ListEntry,
+    NoticeDetail,
+    PageStructureError,
+    Period,
+    PortalList,
+)
 
 USER_ID_FIELD = "loginForm:userId"
 PASSWORD_FIELD = "loginForm:password"  # noqa: S105  the name of the field, not a password
@@ -22,6 +30,7 @@ PASSWORD_FIELD = "loginForm:password"  # noqa: S105  the name of the field, not 
 ALL_TAB = "全表示"
 
 _DETAIL_FORM = "bsd00702:ch"
+_DETAIL_ROWS = ("件名", "差出人", "カテゴリ", "掲示期間", "本文")
 FILES_FORM = "pkx02201:ch"
 
 _TOKEN_FIELDS = (
@@ -42,6 +51,14 @@ _EVAL = re.compile(r"<eval><!\[CDATA\[(.*?)\]\]></eval>", re.DOTALL)
 _REDIRECT = re.compile(r'<redirect url="([^"]+)"')
 _PRESSED_NEXT = re.compile(r"PF\('(\w+)'\)\.getJQ\(\)\.click\(\)")
 _BUTTON_NAME = re.compile(r'PrimeFaces\.cw\("CommandButton","(\w+)",\{id:"([^"]+)"')
+_LINE, _PARAGRAPH = "\x01", "\x02"  # control characters, which HTML does not allow in a text
+_GAP = re.compile(r"[ \n\x01\x02]*[\n\x01\x02][ \n\x01\x02]*")
+_EDGES = " \n\x01\x02"
+_SPACES = re.compile(r"[ \t\r\n\f]+")
+_PARAGRAPHS = frozenset(
+    {"p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table", "blockquote", "pre", "hr"}
+)
+_BLOCKS = frozenset({"div", "dl", "dt", "dd", "section", "article", "header", "footer", "center"})
 _DATE = re.compile(r"(\d{4})/(\d{2})/(\d{2})")
 _MENU_ID = re.compile(r"'menuForm:mainMenu_menuid'\s*:\s*'([^']+)'")
 
@@ -271,6 +288,115 @@ def show_files(html: str) -> dict[str, str] | None:
         if name.startswith(f"{_DETAIL_FORM}:") and button.get_text(strip=True) == "添付資料を確認":
             return {**fields, **_trigger(name, execute=name)}
     return None
+
+
+def parse_detail(html: str) -> NoticeDetail:
+    """The open notice. If it has files, the request of `show_files` must have been sent before."""
+    table = _require(_parse(html), r"#bsd00702\:ch\:table table.singleTable")
+    cells: dict[str, Tag] = {}
+    unknown: list[tuple[str, Tag]] = []
+    for row in table.select(":scope > tbody > tr"):
+        columns = row.select(":scope > td")
+        if len(columns) != 2:
+            raise PageStructureError("rows of a notice")
+        label = columns[0].get_text(strip=True)
+        if label in _DETAIL_ROWS and label not in cells:
+            cells[label] = columns[1]
+        else:
+            unknown.append((label, columns[1]))
+    for name in _DETAIL_ROWS:
+        if name not in cells:
+            raise PageStructureError(f"row {name} of a notice")
+    title, sender, category = (
+        " ".join(cells[name].get_text().split()) for name in ("件名", "差出人", "カテゴリ")
+    )
+    body = cells["本文"]
+    body_html = (body.select_one("div.fr-view") or body).decode_contents()
+    for label, value in unknown:  # no recorded notice had more rows, but nothing may get lost
+        body_html += f"<p>{escape(label)}: {value.decode_contents()}</p>"
+    return NoticeDetail(
+        title=title,
+        sender=sender,
+        category=category,
+        period=_period(cells["掲示期間"]),
+        body_html=body_html,
+        body_text=body_to_text(body_html),
+        attachments=attachments(html) if show_files(html) else (),
+    )
+
+
+def _period(cell: Tag) -> Period:
+    mark = cell.select_one("span.fromto")
+    if mark is None:
+        return Period(cell.get_text(strip=True) or None, None)
+    start = "".join(part.get_text() for part in reversed(list(mark.previous_siblings))).strip()
+    end = "".join(part.get_text() for part in mark.next_siblings).strip()
+    return Period(start or None, end or None)
+
+
+def body_to_text(body_html: str) -> str:
+    """Convert a body to text that keeps its lines, links, tables, and names of images."""
+    body = parse(body_html).body
+    text = _GAP.sub(_line_breaks, _text(body)) if body else ""
+    lines = text.replace("\xa0", " ").strip().split("\n")
+    return "\n".join(line.rstrip() for line in lines)
+
+
+def _text(node: Tag) -> str:
+    """The text of an element. `_LINE` and `_PARAGRAPH` mark the edges of blocks."""
+    content = ""
+    for child in node.children:
+        if isinstance(child, Tag):
+            content += _text(child)
+        elif type(child) is NavigableString:  # not a comment
+            preformatted = node.name == "pre"
+            content += child.replace(" ", "\xa0") if preformatted else _SPACES.sub(" ", str(child))
+    match node.name:
+        case "br":
+            return "\n"
+        case "script" | "style":
+            return ""
+        case "img":
+            alt = str(node.get("alt") or "").strip()
+            return f"[image: {alt}]" if alt else "[image]"
+        case "a":
+            address = str(node.get("href") or "").strip()
+            label = _GAP.sub(" ", content).strip()
+            if address.startswith(("#", "javascript:")) or address.removeprefix("mailto:") == label:
+                address = ""
+            return f"{label} ({address})" if address else content
+        case "td" | "th":
+            return " ".join(_GAP.sub(" ", content).split("\n")).strip()
+        case "tr":
+            cells = node.find_all(["td", "th"], recursive=False)
+            return _LINE + " | ".join(_text(cell) for cell in cells) + _LINE
+        case "li":
+            return f"{_LINE}{_list_mark(node)} {content.strip(_EDGES)}{_LINE}"
+        case _ if node.name in _PARAGRAPHS:
+            return f"{_PARAGRAPH}{content}{_PARAGRAPH}"
+        case _ if node.name in _BLOCKS:
+            return f"{_LINE}{content}{_LINE}"
+        case _:
+            return content
+
+
+def _list_mark(item: Tag) -> str:
+    if item.parent is None or item.parent.name != "ol":
+        return "-"
+    first = str(item.parent.get("start") or "")
+    before = len(item.find_previous_siblings("li"))
+    return f"{(int(first) if first.isdecimal() else 1) + before}."
+
+
+def _line_breaks(gap: re.Match[str]) -> str:
+    """How many line breaks a browser shows where blocks and <br> meet."""
+    marks = gap[0].replace(" ", "")
+    if _PARAGRAPH in marks:
+        return "\n\n"
+    breaks = marks.count("\n")
+    if _LINE in marks and marks[0] != "\n":  # a <br> at the end of a block shows nothing
+        breaks += 1
+    return "\n" * min(max(breaks, 1), 2)
 
 
 def attachments(html: str) -> tuple[AttachmentLink, ...]:

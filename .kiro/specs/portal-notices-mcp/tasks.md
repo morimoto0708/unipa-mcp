@@ -110,7 +110,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 2.2, 2.7_
   - _Boundary: Pages_
   - _Requirements: 2.2, 2.4, 2.5_
-- [ ] 3.2 Read notice details and convert bodies to text
+- [x] 3.2 Read notice details and convert bodies to text
   - Read title, sender, category, period, body, and attachment links with displayed name and size
   - Keep paragraphs, line breaks, link addresses, table rows, and image descriptions in the text
   - Done when hand-made details give all fields, and a body with links and a table converts to the expected text

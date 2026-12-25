@@ -11,12 +11,13 @@ from fake_portal import (
     transition_script,
 )
 
-from notices_mcp.models import PageStructureError
+from notices_mcp.models import PageStructureError, Period
 from notices_mcp.pages import (
     ListTab,
     PageKind,
     apply_partial,
     attachments,
+    body_to_text,
     browser_fields,
     classify,
     form_state,
@@ -24,6 +25,7 @@ from notices_mcp.pages import (
     login_form,
     menu_id,
     open_all_tab,
+    parse_detail,
     parse_list,
     partial_redirect,
     reminder_confirmation,
@@ -413,6 +415,89 @@ def test_a_file_whose_buttons_do_not_belong_together_is_an_unexpected_structure(
             attachments(FILES.format(wrong))
     with pytest.raises(PageStructureError):
         attachments("<div></div>")
+
+
+def _detail(body: str = "<p>本文</p>", extra: str = "", files: str = "") -> str:
+    period = """<span>2026/04/01(水) 09:00</span><span class="fromto">～</span>
+<span>2026/04/30(木) 17:00</span>"""
+    rows = {
+        "差出人": "学務 部",
+        "カテゴリ": "お知らせ(教務)",
+        "件名": " 題名\n 1 ",
+        "掲示期間": period,
+    }
+    table = "".join(f"<tr><td><label>{k}</label></td><td>{v}</td></tr>" for k, v in rows.items())
+    return f"""<form id="bsd00702:ch"><div id="bsd00702:ch:table"><table class="singleTable">
+{table}<tr class="contents"><td><label>本文</label></td>
+<td class="contents"><div class="fr-box fr-view">{body}</div></td></tr>{extra}</table></div>
+{files}</form>"""
+
+
+def test_a_detail_gives_all_fields_of_the_notice() -> None:
+    notice = parse_detail(
+        _detail("<p>一<b>二</b></p><table><tr><td>件名</td><td>x</td></tr></table>")
+    )
+    assert (notice.title, notice.sender, notice.category) == ("題名 1", "学務 部", "お知らせ(教務)")
+    assert notice.period == Period("2026/04/01(水) 09:00", "2026/04/30(木) 17:00")
+    assert notice.body_html.startswith("<p>一<b>二</b></p><table>")
+    assert notice.body_text == "一二\n\n件名 | x"
+    assert notice.attachments == ()
+
+
+def test_the_files_of_a_detail_are_read_or_reported_as_missing() -> None:
+    button = '<button name="bsd00702:ch:b">添付資料を確認</button>'
+    page = _detail(files=button) + FILES.format(prepare_button(0))
+    assert [link.file_name for link in parse_detail(page).attachments] == ["案内 (改訂).pdf"]
+    # The list of another notice may still be in the page.
+    assert parse_detail(_detail() + FILES.format(prepare_button(0))).attachments == ()
+    with pytest.raises(PageStructureError):
+        parse_detail(_detail(files=button))
+
+
+def test_a_row_that_nobody_knows_is_kept_with_the_body() -> None:
+    extra = '<tr><td><label>関連URL</label></td><td><a href="https://a.example/">見る</a></td></tr>'
+    assert parse_detail(_detail(extra=extra)).body_text == (
+        "本文\n\n関連URL: 見る (https://a.example/)"
+    )
+
+
+@pytest.mark.parametrize("label", ["件名", "本文", "差出人", "カテゴリ", "掲示期間"])
+def test_a_detail_without_an_expected_row_is_an_unexpected_structure(label: str) -> None:
+    with pytest.raises(PageStructureError, match=label):
+        parse_detail(_detail().replace(label, "他"))
+
+
+@pytest.mark.parametrize(
+    ("body", "text"),
+    [
+        ("一<br>二<br><br>三", "一\n二\n\n三"),
+        ("<p>一\n 二</p>\n<p>三<br></p>", "一 二\n\n三"),
+        ("<div>一</div><div><br></div><div>二</div><div>三</div>", "一\n\n二\n三"),
+        (
+            '<a href="https://a.example/?x=1&amp;y=2">案内</a>へ',
+            "案内 (https://a.example/?x=1&y=2)へ",
+        ),
+        ('<a href="https://a.example/"> https://a.example/ </a>', "https://a.example/"),
+        ('<a href="mailto:a@b.example">a@b.example</a>', "a@b.example"),
+        ('<a href="https://a.example/"><img src="b.png"></a>', "[image] (https://a.example/)"),
+        ('<a name="x">印</a><a href="#top">上へ</a>', "印上へ"),
+        ('<img src="x.png" alt="地図"><img src="y.png">', "[image: 地図][image]"),
+        (
+            "前<table><tr><th>日</th><th>場所</th></tr><tr><td>1日<br>午後</td><td></td></tr></table>後",
+            "前\n\n日 | 場所\n1日 午後 |\n\n後",
+        ),
+        ("<ul><li>一</li><li>二</li></ul>", "- 一\n- 二"),
+        ("<ol start='3'><li>一</li><li>二</li></ol>", "3. 一\n4. 二"),
+        ("<h2>見出し</h2>文<hr>終", "見出し\n\n文\n\n終"),
+        ("<pre>a\n  b</pre>", "a\n  b"),
+        ("一&nbsp;&nbsp;二<!-- 秘密 --><script>x()</script><style>y{}</style>", "一  二"),
+        ('<a href="https://a.example/"><p>案内</p></a>', "案内 (https://a.example/)"),
+        ("<ul><li><p>一</p></li><li>二</li></ul>", "- 一\n- 二"),
+        ("", ""),
+    ],
+)
+def test_a_body_becomes_readable_text(body: str, text: str) -> None:
+    assert body_to_text(body) == text
 
 
 def test_a_page_without_the_notice_tabs_is_an_unexpected_structure() -> None:

@@ -349,6 +349,7 @@ def parse_detail(html: str) -> NoticeDetail: ...         # labels 件名 差出�
 def body_to_text(body_html: str) -> str: ...
 ```
 - `parse_list` reads each entry's flags from inside that entry. `get-unipa` reads them from the whole panel and so returns the first entry's flags for every notice; do not copy this.
+- `parse_detail` needs all five labels. The two recorded notices had no other rows; if one appears, its label and value are added to the end of the body, so that nothing gets lost. If the button for attachments is there but their list is not in the page, that is an unexpected structure, so attachments are never left out silently.
 - `body_to_text` keeps paragraphs and line breaks, writes links as `text (URL)`, table rows as lines with ` | ` between cells, and images as `[image: alt]`.
 
 #### Pacer
