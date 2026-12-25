@@ -27,15 +27,20 @@ def list_key(entry: ListEntry) -> str:
     return _joined(_normalized(entry.title), posted_on, _normalized(entry.category))
 
 
-def match(entries: Sequence[ListEntry], records: Sequence[CatalogRecord]) -> list[Match]:
-    """Find the record of each entry. A match is certain only if nothing else could be meant."""
+def match(
+    entries: Sequence[ListEntry], records: Sequence[CatalogRecord], *, complete: bool = True
+) -> list[Match]:
+    """Find the record of each entry. A match is certain only if nothing else could be meant.
+
+    On an incomplete list that is never so, because a like notice could be in the hidden part.
+    """
     keys = [list_key(entry) for entry in entries]
     posted_with = Counter(keys)
     known = defaultdict[str, list[CatalogRecord]](list)
     for record in records:
         known[record.list_key].append(record)
     return [
-        _match(entry, tuple(known[key]), alone=posted_with[key] == 1)
+        _match(entry, tuple(known[key]), alone=complete and posted_with[key] == 1)
         for entry, key in zip(entries, keys, strict=True)
     ]
 
@@ -50,6 +55,15 @@ def _match(entry: ListEntry, candidates: tuple[CatalogRecord, ...], *, alone: bo
 
 def same_content(old: VersionContent, new: VersionContent) -> bool:
     return text_hash(old) == text_hash(new) and pair_attachments(old, new) is not None
+
+
+def surely_same(old: VersionContent, new: VersionContent) -> bool:
+    """Whether they are also the same if they could be two notices that look alike.
+
+    A file whose content is known for only one of them could differ.
+    """
+    pairs = pair_attachments(old, new) if text_hash(old) == text_hash(new) else None
+    return pairs is not None and all(bool(a.sha256) == bool(b.sha256) for a, b in pairs)
 
 
 def text_hash(content: VersionContent) -> str:

@@ -47,7 +47,7 @@ class Settings(BaseModel):
     archive_dir: Path = Path("/data")
     call_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 10
     request_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 1
-    requests_per_hour: Annotated[int, Field(ge=20)] = 200
+    requests_per_hour: Annotated[int, Field(ge=30)] = 200
     response_time_seconds: Annotated[float, Field(ge=30, le=230)] = 60
     max_text_chars: Annotated[int, Field(ge=10_000)] = 100_000
     max_binary_bytes: Annotated[int, Field(ge=1)] = 5_000_000

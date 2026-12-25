@@ -243,9 +243,14 @@ def test_an_incomplete_list_does_not_prove_that_a_notice_was_removed(tmp_path: P
         ids = await listed(desk)
         portal.show_all_works = False
         result = await desk.service.get_notices(NoticeQuery((ids[0], ids[19])))
-        assert [notice.id for notice in result.notices] == [ids[0]]
-        assert failures(result) == [(ids[19], ErrorCode.PORTAL_UNAVAILABLE)]
+        # The hidden part could hold a notice like the first one.
+        assert failures(result) == [
+            (ids[0], ErrorCode.IDENTITY_UNCONFIRMED),
+            (ids[19], ErrorCode.PORTAL_UNAVAILABLE),
+        ]
         assert result.portal.status is PortalStatus.STALE
+        first = (await listed(desk))[0]
+        assert texts(await desk.service.get_notices(NoticeQuery((first,)))) == ["body"]
 
     Desk(tmp_path, portal).run(scenario)
 
@@ -384,3 +389,140 @@ def test_unread_notices_are_not_opened_if_they_could_not_be_kept_unread(tmp_path
 
     Desk(tmp_path, portal, unread_mode=UnreadMode.UNAVAILABLE).run(scenario)
     assert portal.notices[0].unread
+
+
+# --- Never the content of another notice ---------------------------------------------------
+
+
+@pytest.mark.parametrize("archived", [True, False])
+def test_a_like_notice_on_an_incomplete_list_is_not_mistaken_for_a_hidden_one(
+    tmp_path: Path, archived: bool
+) -> None:
+    portal = FakePortal([*(read_notice(f"n{n}") for n in range(20)), read_notice("t", "old")])
+
+    async def scenario(desk: Desk) -> None:
+        old = (await listed(desk))[-1]
+        if archived:
+            await desk.service.get_notices(NoticeQuery((old,)))
+        portal.notices.insert(0, read_notice("t", "new"))
+        portal.show_all_works = False
+        first = (await listed(desk))[0]
+        assert first != old
+        result = await desk.service.get_notices(NoticeQuery((first,)))
+        assert texts(result) == ["new"]
+        new = result.notices[0].id
+        assert new != old
+        result = await desk.service.get_notices(NoticeQuery((old,), force=True))
+        assert failures(result) == [(old, ErrorCode.IDENTITY_UNCONFIRMED)]
+        assert texts(result) == (["old"] if archived else [])
+
+        portal.show_all_works = True
+        del portal.notices[0]
+        [last] = [each for each in await listed(desk) if each.startswith("p-")]
+        result = await desk.service.get_notices(NoticeQuery((last,)))
+        assert texts(result) == ["old"]
+        assert result.notices[0].id != new
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_short_incomplete_list_does_not_make_known_notices_uncertain(tmp_path: Path) -> None:
+    portal = FakePortal([read_notice(f"n{n}") for n in range(17)])
+
+    async def scenario(desk: Desk) -> None:
+        ids = await listed(desk)
+        portal.show_all_works = False
+        await listed(desk)
+        portal.show_all_works = True
+        assert await listed(desk) == ids
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_two_like_notices_on_an_incomplete_list_stay_uncertain(tmp_path: Path) -> None:
+    portal = FakePortal([read_notice("t", "one"), *(read_notice(f"n{n}") for n in range(20))])
+
+    async def scenario(desk: Desk) -> None:
+        one = (await listed(desk))[0]
+        await desk.service.get_notices(NoticeQuery((one,)))
+        portal.show_all_works = False
+        portal.notices.insert(0, read_notice("t", "two"))
+        await listed(desk)
+        portal.show_all_works = True
+        del portal.notices[1]
+        left = (await listed(desk))[0]
+        [notice] = (await desk.service.get_notices(NoticeQuery((left,)))).notices
+        assert (notice.content.body_text, notice.change) == ("two", Change.FIRST_FETCH)
+        assert notice.id != one
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_notice_that_was_fetched_from_an_incomplete_list_is_listed_only_once(
+    tmp_path: Path,
+) -> None:
+    portal = FakePortal([read_notice(f"n{n}") for n in range(17)])
+
+    async def scenario(desk: Desk) -> None:
+        await listed(desk)
+        portal.show_all_works = False
+        first = (await listed(desk))[0]
+        await desk.service.get_notices(NoticeQuery((first,)))
+        portal.show_all_works = True
+        first = (await listed(desk))[0]
+        await desk.service.get_notices(NoticeQuery((first,)))
+        ids = await listed(desk)
+        assert len(ids) == 17
+        times = len(opened(portal))
+        result = await desk.service.get_notices(NoticeQuery((ids[0],)))
+        assert result.notices[0].source is Source.ARCHIVE
+        assert len(opened(portal)) == times
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_the_one_of_like_notices_that_is_left_is_not_mistaken(tmp_path: Path) -> None:
+    portal = FakePortal([read_notice("t", "one"), read_notice("t", "two")])
+
+    async def scenario(desk: Desk) -> None:
+        first, _ = await listed(desk)
+        assert texts(await desk.service.get_notices(NoticeQuery((first,)))) == ["one"]
+        del portal.notices[0]
+        left = (await listed(desk))[0]
+        assert texts(await desk.service.get_notices(NoticeQuery((left,)))) == ["two"]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+@pytest.mark.parametrize("reason", ["full", "failed"])
+@pytest.mark.parametrize("left_alone", [False, True])
+def test_like_notices_with_a_file_that_cannot_be_compared_stay_apart(
+    tmp_path: Path, reason: str, left_alone: bool
+) -> None:
+    first, second = (read_notice("t", "see file", {"x": data}) for data in (b"1", b"2"))
+    portal, free = FakePortal([first, second]), [10**9]
+
+    async def scenario(desk: Desk) -> None:
+        one, two = await listed(desk)
+        [known] = (await desk.service.get_notices(NoticeQuery((one,)))).notices
+        if left_alone:
+            del portal.notices[0]
+            two = (await listed(desk))[0]
+        if reason == "full":
+            free[0] = 0
+        else:
+
+            def send_a_page_instead() -> None:
+                for session in portal._sessions.values():  # pyright: ignore[reportPrivateUsage]
+                    session.prepared = ""
+
+            before_request(portal, "%3Aj_idt532=", send_a_page_instead)
+        [other] = (await desk.service.get_notices(NoticeQuery((two,)))).notices
+        assert other.id != known.id
+        assert other.change is Change.FIRST_FETCH
+        [file] = other.content.attachments
+        if left_alone or reason == "failed":
+            free[0] = 10**9
+        assert file.id != known.content.attachments[0].id
+
+    Desk(tmp_path, portal, free_space=lambda: free[0]).run(scenario)

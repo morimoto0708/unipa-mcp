@@ -93,7 +93,7 @@ def test_every_setting_can_be_changed(env: dict[str, str]) -> None:
         ("CALL_INTERVAL_SECONDS", "-1"),
         ("CALL_INTERVAL_SECONDS", "marker"),
         ("REQUEST_INTERVAL_SECONDS", "nan"),
-        ("REQUESTS_PER_HOUR", "19"),
+        ("REQUESTS_PER_HOUR", "29"),
         ("RESPONSE_TIME_SECONDS", "29"),
         ("RESPONSE_TIME_SECONDS", "231"),
         ("MAX_TEXT_CHARS", "9999"),

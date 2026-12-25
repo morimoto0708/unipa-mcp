@@ -20,6 +20,7 @@ from mcp_types import (
 from support import Desk, listed
 
 from notices_mcp.archive import Limits
+from notices_mcp.models import Deadline
 from notices_mcp.tools import create_server
 
 FULL = Limits(archive_bytes=1)
@@ -233,6 +234,60 @@ def test_a_title_given_as_identifier_is_not_repeated_as_words_of_the_server(tmp_
     Desk(tmp_path, FakePortal()).run(scenario)
 
 
+@pytest.mark.parametrize(
+    ("arguments", "titles"),
+    [
+        ({}, ["Exam", "Lecture", "gone"]),
+        ({"title_contains": "exam"}, ["Exam"]),
+        ({"unread_only": True}, ["Exam", "gone"]),
+        ({"posting": "posted"}, ["Exam", "Lecture"]),
+        ({"posting": "removed"}, ["gone"]),
+        ({"limit": 2}, ["Exam", "Lecture"]),
+    ],
+)
+def test_the_list_obeys_each_argument(
+    tmp_path: Path, arguments: dict[str, Any], titles: list[str]
+) -> None:
+    portal = FakePortal(
+        [FakeNotice("Exam"), FakeNotice("Lecture", unread=False), FakeNotice("gone")]
+    )
+
+    async def scenario(desk: Desk) -> None:
+        ids = await listed(desk)
+        await call(desk, "get_notices", ids=ids[2:])
+        portal.notices.pop()
+        reply = await call(desk, "list_notices", **arguments)
+        assert [entry["title"] for entry in reply.external] == titles
+        assert bool(reply.server["result"]["next_cursor"]) is ("limit" in arguments)
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_an_empty_list_is_no_error_even_if_something_else_failed(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a")])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        portal.unread_toggle_works = False
+        await call(desk, "get_notices", ids=[a])
+        reply = await call(desk, "list_notices", title_contains="nothing has this")
+        assert reply.codes == [(a, "unread_not_restored")]
+        assert (reply.is_error, reply.external) == (False, [])
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_the_hourly_limit_tells_when_to_go_on(tmp_path: Path) -> None:
+    async def scenario(desk: Desk) -> None:
+        while desk.pacer.remaining():
+            await desk.pacer.request_slot(Deadline(1000))
+        reply = await call(desk, "list_notices")
+        assert reply.server["portal"]["reason"] == "hourly_limit"
+        assert reply.server["portal"]["available_at"].startswith("2026-04-01T08:")
+
+    Desk(tmp_path, FakePortal([FakeNotice("a")]), per_hour=20).run(scenario)
+
+
 # --- Notices -------------------------------------------------------------------------------
 
 
@@ -292,6 +347,23 @@ def test_what_is_not_archived_is_stated(tmp_path: Path) -> None:
         Desk(tmp_path / name, portal, limits=limits).run(scenario)
 
 
+def test_a_file_of_a_notice_that_could_not_be_archived_is_not_archived_either(
+    tmp_path: Path,
+) -> None:
+    portal = FakePortal([FakeNotice("a", "b" * 60_000, attachments={"x": b"123"})])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        [notice] = (await call(desk, "get_notices", ids=[a])).external
+        [file] = notice["attachments"]
+        assert notice["version"] is None
+        assert notice["not_archived"] == [a, file["id"]]
+        assert not file["archived"]
+        assert "get_attachment" in file["not_archived_reason"]
+
+    Desk(tmp_path, portal, limits=Limits(archive_bytes=60_000)).run(scenario)
+
+
 def test_only_an_answer_without_any_notice_is_an_error(tmp_path: Path) -> None:
     portal = FakePortal([FakeNotice("a")])
 
@@ -342,6 +414,35 @@ def test_notices_that_do_not_fit_are_named_and_can_be_requested_again(tmp_path: 
         assert reply.server["result"] == {"returned": 1}
         reply = await call(desk, "get_notices", ids=[b], text=10_000)
         assert (reply.codes, reply.external[0]["body"]) == ([], "b" * 6000)
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_an_update_is_reported_even_if_the_notice_does_not_fit(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice(name, name * 6000) for name in "ab"])
+
+    async def scenario(desk: Desk) -> None:
+        a, b = await listed(desk)
+        await call(desk, "get_notices", ids=[a, b])
+        portal.notices[1].body = "c" * 6000
+        reply = await call(desk, "get_notices", ids=[a, b], force=True, text=10_000)
+        assert reply.codes == [(b, "response_too_large")]
+        assert "`updated`" in reply.server["failures"][0]["message"]
+        assert "without force" in reply.server["failures"][0]["message"]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_notice_that_never_fits_does_not_ask_to_be_repeated(tmp_path: Path) -> None:
+    files = {f"{number}{'x' * 1000}": b"" for number in range(9)}
+    portal = FakePortal([FakeNotice("a", attachments=files)])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        reply = await call(desk, "get_notices", ids=[a], text=10_000)
+        assert reply.codes == [(a, "response_too_large")]
+        assert not reply.server["failures"][0]["retry"]
+        assert "MAX_TEXT_CHARS" in reply.server["failures"][0]["message"]
 
     Desk(tmp_path, portal).run(scenario)
 

@@ -80,9 +80,10 @@ class NoticeBoard:
         detail = parse_detail(self._html)
         if detail.title != entry.title:
             raise IdentityMismatch(
+                detail.title,
                 tuple(
                     other for other in self._listed if other.unread and other.title == detail.title
-                )
+                ),
             )
         self._files = detail.attachments
         return detail

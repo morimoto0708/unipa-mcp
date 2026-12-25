@@ -14,7 +14,7 @@ from support import (
     texts,
 )
 
-from notices_mcp.archive import Limits
+from notices_mcp.archive import Archive, ArchiveError, Limits
 from notices_mcp.models import AlertCode, AttachmentStatus, Change, ErrorCode, StoredAttachment
 from notices_mcp.service import (
     AttachmentQuery,
@@ -396,3 +396,69 @@ def test_the_capacity_alert_names_usage_and_limit(tmp_path: Path) -> None:
     limits = Limits(archive_bytes=12_000_000)
     Desk(tmp_path, FakePortal(), limits=limits).run(full)
     Desk(tmp_path, FakePortal(), free_space=lambda: 0).run(no_space)
+
+
+@pytest.mark.parametrize("catalog_works", [True, False])
+def test_a_file_that_cannot_be_archived_is_relayed(tmp_path: Path, catalog_works: bool) -> None:
+    portal = FakePortal([FakeNotice("a", attachments={"x": b"1"})])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+
+        async def fail(_: object) -> None:
+            raise OSError
+
+        desk.archive.store_blob = fail  # pyright: ignore[reportAttributeAccessIssue]
+        if not catalog_works:
+            desk.archive._db.execute("PRAGMA query_only = ON")  # pyright: ignore[reportPrivateUsage]
+        [file] = await files_of(desk, a)
+        assert file.status is AttachmentStatus.FAILED
+        assert data(await get(desk, file.id)) == b"1"
+        assert [alert.code for alert in desk.service.alerts()] == [AlertCode.ARCHIVE_WRITE_FAILED]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_failed_write_is_still_known_after_the_restoration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    portal = FakePortal([FakeNotice("a", "text")])
+
+    def fail(*_: object) -> None:
+        raise ArchiveError
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        with monkeypatch.context() as patch:
+            patch.setattr(Archive, "save_version", fail)
+            result = await desk.service.get_notices(NoticeQuery((a,)))
+        assert texts(result) == ["text"]
+        assert [alert.code for alert in desk.service.alerts()] == [AlertCode.ARCHIVE_WRITE_FAILED]
+        await listed(desk)
+        assert desk.service.alerts() == []
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_file_of_an_earlier_version_does_not_replace_a_newer_one(tmp_path: Path) -> None:
+    notice = FakeNotice("a", "one", attachments={"x": b"1"})
+    portal, free = FakePortal([notice]), [10**9]
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+
+        def send_a_page_instead() -> None:
+            for session in portal._sessions.values():  # pyright: ignore[reportPrivateUsage]
+                session.prepared = ""
+
+        before_request(portal, RECEIVING, send_a_page_instead)
+        [old] = await files_of(desk, a)
+        notice.body = "two"
+        await files_of(desk, a, force=True)
+        notice.body = "one"  # as in the first version again
+        assert data(await get(desk, old.id)) == b"1"
+        [latest] = (await desk.service.get_notices(NoticeQuery((a,)))).notices
+        assert (latest.version, latest.content.body_text) == (2, "two")
+        assert desk.service.alerts() == []
+
+    Desk(tmp_path, portal, free_space=lambda: free[0]).run(scenario)

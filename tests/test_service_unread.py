@@ -1,17 +1,26 @@
 """Notices that were unread are unread again, whatever happens to the call."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
 
 import httpx2
 import pytest
 from fake_portal import FakeNotice, FakePortal
-from support import Desk, FakeClock, before_request, failures, listed, opened, texts
+from support import (
+    Desk,
+    FakeClock,
+    before_request,
+    failures,
+    listed,
+    opened,
+    slow_down,
+    texts,
+)
 
 from notices_mcp.archive import Archive, VersionDraft
-from notices_mcp.models import ErrorCode
-from notices_mcp.service import ListQuery, NoticeQuery
+from notices_mcp.models import ErrorCode, HourlyLimitReached
+from notices_mcp.service import ListQuery, NoticeQuery, NoticeService, PortalStatus
 
 NOT_RESTORED = ErrorCode.UNREAD_NOT_RESTORED
 OPENING = "source=funcForm%3Aopen"
@@ -235,7 +244,8 @@ def kill_while_open(directory: Path, portal: FakePortal, clock: FakeClock) -> No
 
 async def at_startup(desk: Desk) -> None:
     desk.service.restore_leftovers()
-    await desk.service.finish()
+    if tasks := desk.service._tasks:  # pyright: ignore[reportPrivateUsage]
+        await asyncio.wait(tasks)
 
 
 async def with_the_first_call(desk: Desk) -> None:
@@ -302,3 +312,355 @@ def test_after_a_crash_nothing_changes_if_like_notices_came_or_went(tmp_path: Pa
     Desk(tmp_path, portal, clock=clock).run(scenario)
     assert toggled(portal) == []
     assert len(opened(portal)) == 1
+
+
+# --- Failures of the restoration itself ----------------------------------------------------
+
+
+@pytest.mark.parametrize("fault", ["address", "status", "connection", "session"])
+def test_a_notice_that_always_fails_does_not_keep_others_from_being_restored(
+    tmp_path: Path, fault: str
+) -> None:
+    portal = FakePortal([FakeNotice("a", "one"), FakeNotice("b", "two"), FakeNotice("c", "three")])
+
+    def fail(request: httpx2.Request) -> None:
+        if f"{TOGGLE}%3A0".encode() not in request.content:
+            return
+        match fault:
+            case "address":
+                portal.redirect_next_to = "https://elsewhere.example/"
+            case "status":
+                portal.redirect_next_to = "/uprx/missing"
+            case "connection":
+                lose_connection(portal)
+            case _:
+                portal.expire_session()
+
+    async def scenario(desk: Desk) -> None:
+        a, b, c = await listed(desk)
+        portal.before_answer = fail
+        result = await desk.service.get_notices(NoticeQuery((a, b)))
+        assert texts(result) == ["one", "two"]
+        assert (a, NOT_RESTORED) in failures(result)
+        result = await desk.service.get_notices(NoticeQuery((c,)))
+        assert texts(result) == ["three"]
+        assert failures(result) == [(a, NOT_RESTORED)]
+        assert unread(portal) == [False, True, True]
+        assert (await desk.service.list_notices(ListQuery())).portal.status is PortalStatus.CURRENT
+        portal.before_answer = None
+        assert (await desk.service.list_notices(ListQuery())).failures == ()
+        assert unread(portal) == [True, True, True]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_what_the_portal_showed_as_unread_is_not_changed_again_later(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a", "text")])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+
+        def close_after_the_toggle(_: httpx2.Request) -> None:
+            portal.maintenance = len(toggled(portal)) == 1 and not is_toggle(portal)
+
+        portal.before_answer = close_after_the_toggle
+        result = await desk.service.get_notices(NoticeQuery((a,)))
+        assert (texts(result), result.failures) == (["text"], ())
+        assert unread(portal) == [True]
+        assert desk.archive.journal() == []
+        portal.before_answer, portal.maintenance = None, False
+        portal.notices[0].unread = False  # the Student reads it hours later
+        desk.clock.elapsed += 8 * 3600
+        assert (await desk.service.list_notices(ListQuery())).failures == ()
+        assert unread(portal) == [False]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def is_toggle(portal: FakePortal) -> bool:
+    source = portal.requests[-1].fields.get("javax.faces.source", "")
+    return source.startswith("funcForm:unread:")
+
+
+def test_a_notice_that_becomes_read_again_at_once_is_reported(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a", "text")])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+
+        def forget(_: httpx2.Request) -> None:
+            if toggled(portal) and not is_toggle(portal):
+                portal.notices[0].unread = False
+
+        portal.before_answer = forget
+        result = await desk.service.get_notices(NoticeQuery((a,)))
+        assert failures(result) == [(a, NOT_RESTORED)]
+        assert len(desk.archive.journal()) == 1
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+@pytest.mark.parametrize("was_unread", [True, False])
+def test_a_new_notice_that_was_opened_by_mistake_becomes_unread_again(
+    tmp_path: Path, was_unread: bool
+) -> None:
+    portal = FakePortal([FakeNotice("a", "one", unread=was_unread), FakeNotice("b", "two")])
+
+    async def scenario(desk: Desk) -> None:
+        a, b = await listed(desk)
+        before_request(portal, OPENING, lambda: portal.notices.insert(0, FakeNotice("new")))
+        result = await desk.service.get_notices(NoticeQuery((a, b)))
+        # The next notice is opened from a new list, so it is not mistaken as well.
+        assert texts(result) == ["two"]
+        assert failures(result) == [(a, ErrorCode.IDENTITY_MISMATCH)]
+        assert unread(portal) == [True, was_unread, True]
+        assert desk.archive.journal() == []
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_new_notice_that_was_opened_by_mistake_is_reported_until_it_is_restored(
+    tmp_path: Path,
+) -> None:
+    portal = FakePortal([FakeNotice("a", "one", unread=False)])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+
+        def add_and_close() -> None:
+            portal.notices.insert(0, FakeNotice("new"))
+            before_request(
+                portal, "headerForm%3Alogo", lambda: setattr(portal, "maintenance", True)
+            )
+
+        before_request(portal, OPENING, add_and_close)
+        result = await desk.service.get_notices(NoticeQuery((a,)))
+        assert failures(result) == [(a, ErrorCode.IDENTITY_MISMATCH), (a, NOT_RESTORED)]
+        portal.maintenance = False
+        assert (await desk.service.list_notices(ListQuery())).failures == ()
+        assert unread(portal) == [True, False]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_an_incomplete_list_does_not_end_the_search_for_an_opened_notice(tmp_path: Path) -> None:
+    portal, clock = FakePortal(), FakeClock()
+    portal.notices = [FakeNotice("t", attachments=FILE)]
+    kill_while_open(tmp_path, portal, clock)
+    portal.notices[:0] = [FakeNotice(f"n{n}") for n in range(20)]
+    portal.show_all_works = False
+
+    async def scenario(desk: Desk) -> None:
+        await at_startup(desk)
+        assert len(desk.archive.journal()) == 1
+        portal.show_all_works = True
+        assert (await desk.service.list_notices(ListQuery())).failures == ()
+        assert all(unread(portal))
+
+    Desk(tmp_path, portal, clock=clock).run(scenario)
+
+
+def test_the_restoration_at_startup_waits_for_its_turn(tmp_path: Path) -> None:
+    portal, clock = FakePortal(), FakeClock()
+    portal.notices = [FakeNotice("a", attachments=FILE)]
+    kill_while_open(tmp_path, portal, clock)
+
+    async def scenario(desk: Desk) -> None:
+        async with desk.pacer.lane(desk.call().deadline):
+            sent = len(portal.requests)
+            desk.service.restore_leftovers()
+            for _ in range(20):
+                await asyncio.sleep(0)
+            assert len(portal.requests) == sent
+        await desk.service.finish()
+        assert unread(portal) == [True]
+
+    Desk(tmp_path, portal, clock=clock).run(scenario)
+
+
+def test_a_refused_call_does_not_report_what_another_one_has_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    portal = FakePortal([FakeNotice("a", "one"), FakeNotice("b", "two")])
+
+    def refuse(_: NoticeService) -> None:
+        raise HourlyLimitReached(FakeClock().now())
+
+    async def scenario(desk: Desk) -> None:
+        a, b = await listed(desk)
+        reached = asyncio.Event()
+        before_request(portal, OPENING, reached.set)
+        first = asyncio.create_task(desk.service.get_notices(NoticeQuery((a,))))
+        await reached.wait()
+        with monkeypatch.context() as patch:
+            patch.setattr(NoticeService, "_check_hourly_limit", refuse)
+            second = await desk.service.get_notices(NoticeQuery((b,)))
+        assert failures(second) == [(b, ErrorCode.HOURLY_LIMIT)]
+        assert not first.done()
+        assert (await first).failures == ()
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+@pytest.mark.parametrize("old_unread", [True, False])
+def test_a_new_notice_with_a_known_title_becomes_unread_again(
+    tmp_path: Path, old_unread: bool
+) -> None:
+    portal = FakePortal(
+        [FakeNotice("a"), FakeNotice("weekly", unread=old_unread, posted_on="2026/03/25")]
+    )
+
+    async def scenario(desk: Desk) -> None:
+        a, _ = await listed(desk)
+        before_request(portal, OPENING, lambda: portal.notices.insert(0, FakeNotice("weekly")))
+        result = await desk.service.get_notices(NoticeQuery((a,)))
+        assert failures(result) == [(a, ErrorCode.IDENTITY_MISMATCH)]
+        assert unread(portal) == [True, True, old_unread]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_new_one_of_like_notices_that_was_opened_by_mistake_is_reported(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a"), FakeNotice("weekly", unread=False)])
+
+    async def scenario(desk: Desk) -> None:
+        a, _ = await listed(desk)
+        before_request(portal, OPENING, lambda: portal.notices.insert(0, FakeNotice("weekly")))
+        result = await desk.service.get_notices(NoticeQuery((a,)))
+        # Nobody can tell which of the two was opened, and the Student has read the other one.
+        assert failures(result) == [(a, ErrorCode.IDENTITY_MISMATCH), (a, NOT_RESTORED)]
+        assert unread(portal) == [False, True, False]
+        assert (await desk.service.list_notices(ListQuery())).failures == ()
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_notice_from_the_hidden_part_of_a_list_is_only_reported(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice(f"n{n}") for n in range(17)])
+    portal.show_all_works = False
+    hidden = portal.notices[15]
+    hidden.unread = False  # the Student has read it
+
+    async def scenario(desk: Desk) -> None:
+        last = (await listed(desk))[14]
+        before_request(portal, OPENING, lambda: portal.notices.pop(0))
+        result = await desk.service.get_notices(NoticeQuery((last,)))
+        assert failures(result) == [(last, ErrorCode.IDENTITY_MISMATCH), (last, NOT_RESTORED)]
+        assert (await desk.service.list_notices(ListQuery())).failures == ()
+        assert not hidden.unread
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_failing_restorations_do_not_use_up_the_limit(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice(f"n{n}") for n in range(10)])
+
+    def fail(request: httpx2.Request) -> None:
+        if TOGGLE.encode() in request.content:
+            lose_connection(portal)
+
+    async def scenario(desk: Desk) -> None:
+        ids = await listed(desk)
+        portal.before_answer = fail
+        assert len(failures(await desk.service.get_notices(NoticeQuery(tuple(ids))))) == 10
+        for _ in range(3):
+            sent, started = len(portal.requests), desk.clock.elapsed
+            result = await desk.service.list_notices(ListQuery())
+            assert result.portal.status is PortalStatus.CURRENT
+            assert len(portal.requests) - sent <= 20
+            assert desk.clock.elapsed - started <= 30
+        portal.before_answer = None
+        assert (await desk.service.list_notices(ListQuery())).failures == ()
+        assert all(unread(portal))
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_restoration_that_hangs_does_not_keep_later_calls_from_their_work(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a", "one"), FakeNotice("b", "two")])
+
+    async def scenario(desk: Desk) -> None:
+        a, b = await listed(desk)
+        slow_down(desk, lambda content: 500 if f"{TOGGLE}%3A0".encode() in content else 0.2)
+        assert (a, NOT_RESTORED) in failures(await desk.service.get_notices(NoticeQuery((a,))))
+        result = await desk.service.get_notices(NoticeQuery((b,)))
+        assert (texts(result), failures(result)) == (["two"], [(a, NOT_RESTORED)])
+        assert unread(portal) == [False, True]
+        listing = await desk.service.list_notices(ListQuery())
+        assert listing.portal.status is PortalStatus.CURRENT
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+# --- Stop of the server --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("moment", ["preparing", "waiting", "receiving"])
+def test_a_stop_cuts_off_a_download_to_restore_the_notice(tmp_path: Path, moment: str) -> None:
+    portal = FakePortal([FakeNotice("a", "text", attachments=FILE), FakeNotice("b")])
+
+    async def scenario(desk: Desk) -> None:
+        a, b = await listed(desk)
+        reached = asyncio.Event()
+        answer = portal.transport()
+
+        class Endless(httpx2.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+                if moment == "preparing" and b"%3Aj_idt531=" in request.content:
+                    reached.set()
+                    await asyncio.sleep(0.05)
+                if b"%3Aj_idt532=" not in request.content:
+                    return await answer.handle_async_request(request)
+                assert moment != "preparing"
+                if moment == "waiting":
+                    reached.set()
+                    await asyncio.Event().wait()
+
+                async def content() -> AsyncGenerator[bytes]:
+                    yield b"part"
+                    reached.set()
+                    await asyncio.Event().wait()
+
+                headers = {"content-disposition": "attachment"}
+                return httpx2.Response(200, headers=headers, content=content())
+
+        desk.session._client._transport = Endless()  # pyright: ignore[reportPrivateUsage]
+        call = asyncio.create_task(desk.service.get_notices(NoticeQuery((a, b))))
+        await reached.wait()
+        desk.clock.elapsed += 30  # long enough to give up a file, if it was not the stop
+        desk.service.stop()
+        await asyncio.sleep(0)
+        await desk.service.finish()
+        result = await call
+        assert failures(result) == [(a, ErrorCode.NOT_COMPLETED), (b, ErrorCode.NOT_COMPLETED)]
+        assert unread(portal) == [True, True]
+        assert desk.archive.journal() == []
+        assert not any((tmp_path / "cache").iterdir())
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_calls_that_wait_for_their_turn_do_nothing_after_a_stop(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a"), FakeNotice("b")])
+
+    async def scenario(desk: Desk) -> None:
+        a, b = await listed(desk)
+        reached = asyncio.Event()
+        before_request(portal, OPENING, reached.set)
+        first = asyncio.create_task(desk.service.get_notices(NoticeQuery((a,))))
+        others = [
+            asyncio.create_task(desk.service.get_notices(NoticeQuery((b,)))),
+            asyncio.create_task(desk.service.list_notices(ListQuery())),
+        ]
+        await reached.wait()
+        desk.service.stop()
+        await first
+        sent = len(portal.requests)
+        for other in others:
+            result = await other
+            assert result.portal.reason is ErrorCode.NOT_COMPLETED
+        await desk.service.finish()
+        assert len(portal.requests) == sent
+        assert unread(portal) == [True, True]
+
+    Desk(tmp_path, portal).run(scenario)

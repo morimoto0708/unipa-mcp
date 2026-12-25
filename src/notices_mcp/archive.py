@@ -6,6 +6,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -255,12 +256,13 @@ class Archive:
     ) -> list[CatalogRecord | None]:
         """Take over a list of the portal. Gives the record of each match, None for ambiguous ones.
 
-        Only a complete list tells that a notice is no longer posted.
+        Only a complete list tells that a notice is no longer posted, or that an entry which could
+        be a known notice is not simply that one.
         """
         ids: list[str | None] = []
         with self._transaction():
             before = {row["id"] for row in self._db.execute("SELECT id FROM notices")}
-            unconfirmed: set[str] = set()
+            claims = Counter[str]()  # entries that could be a notice
             for found in matches:
                 match found:
                     case Certain(entry, record):
@@ -269,12 +271,13 @@ class Archive:
                     case Unseen(entry):
                         ids.append(self._insert_notice(entry, PostingStatus.POSTED, at))
                     case Ambiguous(_, candidates):
-                        unconfirmed.update(record.id for record in candidates)
+                        claims.update(record.id for record in candidates)
                         ids.append(None)
-            for notice_id in unconfirmed:
-                self._set_status(notice_id, PostingStatus.UNCONFIRMED)
+            for notice_id, entries in claims.items():
+                if complete or entries > 1:
+                    self._set_status(notice_id, PostingStatus.UNCONFIRMED)
             if complete:
-                for notice_id in before - unconfirmed - set(ids):
+                for notice_id in before - claims.keys() - set(ids):
                     self._set_status(notice_id, PostingStatus.REMOVED)
                 self._set_state(LAST_COMPLETE_LIST, _text(at))
         return [self._record(notice_id) if notice_id else None for notice_id in ids]
@@ -286,7 +289,8 @@ class Archive:
 
         Without an identifier it is a notice of its own. `alone` tells that no other entry of the
         list shares its key; otherwise it stays unconfirmed, so that a later list with only one of
-        them is not mistaken for this one.
+        them is not mistaken for this one. If it is alone, other records of the key without any
+        content are dropped: they stood for this notice, and would keep it ambiguous forever.
         """
         status = PostingStatus.POSTED if alone else PostingStatus.UNCONFIRMED
         with self._transaction():
@@ -294,6 +298,12 @@ class Archive:
                 notice_id = self._insert_notice(entry, status, at)
             else:
                 self._update_notice(notice_id, entry, status, at)
+            if alone:
+                self._db.execute(
+                    "DELETE FROM notices WHERE list_key = ? AND id != ?"
+                    " AND id NOT IN (SELECT notice_id FROM versions)",
+                    (list_key(entry), notice_id),
+                )
         return self._record(notice_id)
 
     def records(self) -> list[CatalogRecord]:

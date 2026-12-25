@@ -3,10 +3,13 @@
 import asyncio
 from pathlib import Path
 
+import httpx2
 import pytest
+from annotated_types import Ge
 from fake_portal import FakeNotice, FakePortal
 from support import Desk, before_request, failures, listed, opened, slow_down, texts
 
+from notices_mcp.config import Settings
 from notices_mcp.models import AttachmentStatus, ErrorCode
 from notices_mcp.service import NoticeQuery, NoticeResult, PortalStatus
 
@@ -144,9 +147,9 @@ def test_requests_are_kept_for_the_restoration(tmp_path: Path) -> None:
         assert failures(result) == [(each, ErrorCode.HOURLY_LIMIT) for each in ids[done:]]
         assert result.portal.available_at
         assert result.portal.available_at > started
-        assert len(portal.requests) <= 25
+        assert len(portal.requests) <= 30
 
-    Desk(tmp_path, portal, per_hour=25).run(scenario)
+    Desk(tmp_path, portal, per_hour=30).run(scenario)
 
 
 def test_notices_that_are_read_need_no_reserve(tmp_path: Path) -> None:
@@ -197,3 +200,72 @@ def test_when_the_server_stops_no_further_notice_is_opened(tmp_path: Path) -> No
         assert [notice.unread for notice in portal.notices] == [True, True, True]
 
     Desk(tmp_path, portal).run(scenario)
+
+
+@pytest.mark.parametrize(
+    ("limit", "fault", "reminders", "files"),
+    [  # those at which too small a reserve shows
+        (30, "none", 0, 2),
+        (30, "toggle", 1, 0),
+        (33, "toggle", 0, 5),
+        (35, "opening", 1, 2),
+        (33, "connection", 0, 2),
+        (33, "page", 0, 2),
+    ],
+)
+def test_the_hourly_limit_never_leaves_a_notice_read(
+    tmp_path: Path, limit: int, fault: str, reminders: int, files: int
+) -> None:
+    """With more notices than the first page shows, a list costs four requests."""
+    content = {f"f{n}": b"1" for n in range(files)}
+    portal = FakePortal(
+        [FakeNotice(f"n{n}", attachments=content if n < 3 else {}) for n in range(17)]
+    )
+    portal.survey_reminders = reminders
+
+    def lose_page() -> None:
+        for session in portal._sessions.values():  # pyright: ignore[reportPrivateUsage]
+            session.prepared = ""
+
+    def lose_connection() -> None:
+        portal.fail_next_with = httpx2.ConnectError("")
+
+    async def scenario(desk: Desk) -> None:
+        ids = (await listed(desk))[:3]
+        match fault:
+            case "opening":
+                before_request(portal, "source=funcForm%3Aopen%3A1", portal.expire_session)
+            case "toggle":
+                before_request(portal, "source=funcForm%3Aunread", portal.expire_session)
+            case "connection":
+                before_request(portal, "%3Aj_idt532=", lose_connection)
+            case "page":
+                before_request(portal, "%3Aj_idt532=", lose_page)
+            case _:
+                pass
+        result = await desk.service.get_notices(NoticeQuery(tuple(ids)))
+        assert all(notice.unread for notice in portal.notices)
+        assert ErrorCode.UNREAD_NOT_RESTORED not in {code for _, code in failures(result)}
+        assert desk.archive.journal() == []
+        assert len(portal.requests) <= limit
+
+    Desk(tmp_path, portal, per_hour=limit).run(scenario)
+
+
+def test_the_smallest_hourly_limit_still_allows_to_fetch_a_notice(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice(f"n{n}", f"b{n}", attachments={"f": b"1"}) for n in range(17)])
+
+    async def scenario(desk: Desk) -> None:
+        first = (await listed(desk))[0]
+        desk.clock.elapsed += 3600
+        await desk.service.get_notices(NoticeQuery((first,)))
+        desk.clock.elapsed += 3600
+        assert texts(await desk.service.get_notices(NoticeQuery((first,)))) == ["b0"]
+
+    minimum = next(
+        each.ge
+        for each in Settings.model_fields["requests_per_hour"].metadata
+        if isinstance(each, Ge)
+    )
+    assert isinstance(minimum, int)
+    Desk(tmp_path, portal, per_hour=minimum).run(scenario)

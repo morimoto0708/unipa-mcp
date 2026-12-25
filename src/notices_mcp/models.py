@@ -364,10 +364,11 @@ class IdentityMismatch(NoticesError):
 
     code = ErrorCode.IDENTITY_MISMATCH
 
-    def __init__(self, affected: tuple[ListEntry, ...]) -> None:
+    def __init__(self, title: str, affected: tuple[ListEntry, ...]) -> None:
         super().__init__(
             "the portal opened another notice than the requested one; it may be marked as read"
         )
+        self.title = title  # of the notice that was opened
         self.affected = affected
 
 

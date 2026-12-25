@@ -133,11 +133,23 @@ def test_a_reappearing_notice_is_certain_again_after_it_was_settled(
     assert again.id == first.id
 
 
+def test_records_without_content_do_not_keep_the_only_notice_uncertain(
+    archive: Archive, clock: FakeClock
+) -> None:
+    check(archive, clock, entry())
+    other = archive.settle(entry("other"), None, alone=True, at=clock.now())
+    settled = archive.settle(entry(), None, alone=True, at=clock.now())
+    assert archive.records() == [other, settled]
+    assert match([entry()], archive.records()) == [Certain(entry(), settled)]
+
+
 def test_the_last_of_several_like_notices_is_never_taken_for_another_one(
     archive: Archive, clock: FakeClock
 ) -> None:
     check(archive, clock, entry(), entry())
     known = archive.settle(entry(), None, alone=False, at=clock.now())
+    archive.save_version(known.id, draft(clock))
+    [known] = archive.records()
     # Now one of the two leaves the portal, and nothing tells which one.
     assert match([entry()], archive.records()) == [Ambiguous(entry(), (known,))]
     settled = archive.settle(entry(), None, alone=True, at=clock.now())

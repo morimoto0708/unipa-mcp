@@ -64,6 +64,10 @@ class Pacer:
         finally:
             self._lane.release()
 
+    @property
+    def in_use(self) -> bool:
+        return self._lane.locked()
+
     async def request_slot(self, deadline: Deadline) -> None:
         """Wait for the next request's turn and count it. Call once per HTTP request."""
         await self._acquire(self._request_turn, deadline)

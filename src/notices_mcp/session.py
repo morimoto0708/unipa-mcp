@@ -124,6 +124,8 @@ class PortalSession:
         self._next_login_at = 0.0
         self._stop_not_stored = False
         self._checked_stop: tuple[str, bool] | None = None
+        self._receiving: asyncio.Timeout | None = None  # ends the download that is running
+        self._downloads_stopped = False
         self._client = httpx2.AsyncClient(
             transport=transport,
             headers={"User-Agent": "notices-mcp"},
@@ -179,19 +181,36 @@ class PortalSession:
         self, request: DownloadRequest, call: CallContext
     ) -> AsyncGenerator[DownloadStream]:
         """Receive a file. The open page stays the same, unless the portal sends a page instead."""
+        if self._downloads_stopped:
+            raise DeadlineReached("the server is stopping")
         page = self._open_page_or_expired()
         fields = {**page.fields, request.form: request.form, **request.fields}
-        async with self._request("POST", page.action, fields, call) as response:
-            media_type = response.headers.get("content-type", "").partition(";")[0].strip()
-            if media_type in _PAGE_TYPES and "content-disposition" not in response.headers:
-                await response.aread()
-                self._check_page(response.text, call)
-                self._page = form_state(response.text)  # the portal has moved on to this page
-                raise PortalUnavailable("the portal sent a page instead of a file")
-            length = response.headers.get("content-length", "")
-            encoded = "content-encoding" in response.headers
-            size = int(length) if length.isdecimal() and not encoded else None
-            yield DownloadStream(size, media_type or "application/octet-stream", response)
+        try:
+            async with (
+                asyncio.timeout(None) as self._receiving,
+                self._request("POST", page.action, fields, call) as response,
+            ):
+                media_type = response.headers.get("content-type", "").partition(";")[0].strip()
+                if media_type in _PAGE_TYPES and "content-disposition" not in response.headers:
+                    await response.aread()
+                    self._check_page(response.text, call)
+                    self._page = form_state(response.text)  # the portal has moved on to this page
+                    raise PortalUnavailable("the portal sent a page instead of a file")
+                length = response.headers.get("content-length", "")
+                encoded = "content-encoding" in response.headers
+                size = int(length) if length.isdecimal() and not encoded else None
+                yield DownloadStream(size, media_type or "application/octet-stream", response)
+        except TimeoutError:  # from `stop_downloads`
+            self._page = None
+            raise DeadlineReached("the server is stopping") from None
+        finally:
+            self._receiving = None
+
+    def stop_downloads(self) -> None:
+        """Cut off the running download and refuse others. Everything else goes on."""
+        if self._receiving and not self._downloads_stopped:
+            self._receiving.reschedule(asyncio.get_running_loop().time())
+        self._downloads_stopped = True
 
     def login_stopped(self) -> bool:
         """Whether the portal has rejected these credentials and nobody has cleared the stop."""

@@ -71,8 +71,8 @@ Get the text of 1 to 10 notices by the identifiers from list_notices. Archived n
 the archive without access to the portal; others are fetched and archived. `source` tells which. \
 Use `force` to fetch again, for example to look for updates: `change` is then `updated` or \
 `unchanged`. `versions` lists the archived versions; read an earlier one with `version`. \
-Attachments are only named; get their content with get_attachment. Notices stay unread on the \
-portal."""
+If `body_truncated` is there, say that the text is incomplete. Attachments are only named; get \
+their content with get_attachment. Notices stay unread on the portal."""
 
 _GET_FILE = """\
 Get one attachment by its identifier from get_notices. It comes from the archive, or from the \
@@ -155,6 +155,7 @@ class _Tools:
                 "next_cursor": part.next_cursor,
             },
             external=entries[: len(part.notices)],
+            is_error=False,  # an empty list is an answer, too
         )
 
     async def get_notices(
@@ -174,17 +175,14 @@ class _Tools:
         notices = [self._cut(_notice(notice)) for notice in found.notices]
         fitting = self._fitting(notices)
         failures = [_failure(failure, ids) for failure in found.failures]
-        message = "it does not fit into this answer; request it in a call of its own"
-        failures += [
-            _problem(notice["requested_id"], ErrorCode.RESPONSE_TOO_LARGE, message, retry=True)
-            for notice in notices[fitting:]
-        ]
+        failures += [self._left_out(notice) for notice in notices[fitting:]]
         return _answer(
             self._service,
             portal=found.portal,
             failures=failures,
             result={"returned": fitting},
             external=notices[:fitting],
+            is_error=not fitting,
         )
 
     async def get_attachment(
@@ -244,12 +242,11 @@ class _Tools:
                 "size": size,
             },
             content=[_file_block(file, b64encode(data).decode(), format)],
+            is_error=False,
         )
 
     def _no_file(self, found: AttachmentResult, failures: list[dict[str, Any]]) -> CallToolResult:
-        return _answer(
-            self._service, portal=found.portal, failures=failures, result=None, external=None
-        )
+        return _answer(self._service, portal=found.portal, failures=failures, is_error=True)
 
     def _fitting(self, items: Sequence[dict[str, Any]]) -> int:
         """How many of the items fit into one answer."""
@@ -259,6 +256,18 @@ class _Tools:
             if used > self._max_text_chars:
                 return count
         return len(items)
+
+    def _left_out(self, notice: dict[str, Any]) -> dict[str, Any]:
+        """Name a notice that does not fit, and what the client would not learn any more later."""
+        fits_alone = bool(self._fitting([notice]))
+        message = "it is too long for any answer; the Administrator can raise MAX_TEXT_CHARS"
+        if fits_alone:
+            message = "it does not fit into this answer; request it alone and without force"
+        if notice["change"]:
+            message = f"{message}; its `change` is `{notice['change']}`"
+        return _problem(
+            notice["requested_id"], ErrorCode.RESPONSE_TOO_LARGE, message, retry=fits_alone
+        )
 
     def _cut(self, notice: dict[str, Any]) -> dict[str, Any]:
         """Shorten the text of a notice that would not even fit into an answer of its own."""
@@ -338,7 +347,7 @@ class _Server(MCPServer[Any]):
 
     def _refuse(self, code: ErrorCode, message: str) -> CallToolResult:
         failures = [_problem(None, code, message)]
-        return _answer(self._service, portal=None, failures=failures, result=None, external=None)
+        return _answer(self._service, portal=None, failures=failures, is_error=True)
 
 
 # --- Answers -------------------------------------------------------------------------------
@@ -349,8 +358,9 @@ def _answer(
     *,
     portal: PortalReport | None,
     failures: Iterable[dict[str, Any]],
-    result: dict[str, Any] | None,
-    external: Collection[Any] | None,
+    is_error: bool,
+    result: dict[str, Any] | None = None,
+    external: Collection[Any] | None = None,
     content: Sequence[ContentBlock] = (),
 ) -> CallToolResult:
     """What the server says, and then the content of the portal in blocks of its own."""
@@ -374,11 +384,10 @@ def _answer(
         "failures": failures,
         "result": result,
     }
-    empty = external is None or (not external and bool(failures))
     blocks: list[ContentBlock] = [TextContent(text=_json({"server": server}))]
-    if external is not None and not empty:
+    if external is not None and not is_error:
         blocks.append(TextContent(text=_external(external)))
-    return CallToolResult(content=[*blocks, *content], is_error=empty)
+    return CallToolResult(content=[*blocks, *content], is_error=is_error)
 
 
 def _alerts(service: NoticeService) -> list[Alert]:
@@ -436,7 +445,8 @@ def _entry(notice: ListedNotice) -> dict[str, Any]:
 
 def _notice(notice: ReturnedNotice) -> dict[str, Any]:
     content = notice.content
-    missing = [file.id for file in content.attachments if _reason(file)]
+    files = [_attachment(file, kept=notice.version is not None) for file in content.attachments]
+    missing = [file["id"] for file in files if not file["archived"]]
     return {
         "id": notice.id,
         "requested_id": notice.requested_id,
@@ -455,13 +465,17 @@ def _notice(notice: ReturnedNotice) -> dict[str, Any]:
             for number, fetched_at in notice.versions
         ],
         "posting_status": notice.posting_status,
-        "attachments": [_attachment(file) for file in content.attachments],
+        "attachments": files,
         "not_archived": missing if notice.version else [notice.id, *missing],
     }
 
 
-def _attachment(file: StoredAttachment) -> dict[str, Any]:
-    reason = _reason(file)
+def _attachment(file: StoredAttachment, *, kept: bool) -> dict[str, Any]:
+    """Describe a file. Without its notice (`kept`) nobody finds it in the archive."""
+    reason = None
+    if not kept or file.status is not AttachmentStatus.ARCHIVED:
+        cause = _NOT_ARCHIVED.get(file.status, "its notice could not be archived")
+        reason = f"{cause}; {_STILL_THERE}"
     return {
         "id": file.id,
         "file_name": file.file_name,
@@ -470,12 +484,6 @@ def _attachment(file: StoredAttachment) -> dict[str, Any]:
         "archived": reason is None,
         "not_archived_reason": reason,
     }
-
-
-def _reason(file: StoredAttachment) -> str | None:
-    if file.status is AttachmentStatus.ARCHIVED:
-        return None
-    return f"{_NOT_ARCHIVED[file.status]}; {_STILL_THERE}"
 
 
 def _file_block(file: ReturnedAttachment, data: str, format: str) -> ContentBlock:
