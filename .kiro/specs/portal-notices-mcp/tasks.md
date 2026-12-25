@@ -219,7 +219,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when joined parts equal the original file, a changed file asks for a restart, and exactly three tools are listed
   - _Boundary: Tools_
   - _Requirements: 1.3, 4.2, 4.3, 4.4, 4.5, 4.7, 4.9, 9.4_
-- [ ] 5.3 Assemble the server with token check, health check, and safe logging
+- [x] 5.3 Assemble the server with token check, health check, and safe logging
   - Accept the token only from the request header, limit accepted host names, and answer the health check without any notice information
   - Log only times, tool names, counts, error codes, and random identifiers, and silence library loggers that write exceptions or addresses
   - Complete leftover restorations at startup and running ones at shutdown

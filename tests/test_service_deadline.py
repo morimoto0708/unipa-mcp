@@ -1,10 +1,11 @@
 """Finishing within the response time, and going on with the next call."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
 from fake_portal import FakeNotice, FakePortal
-from support import Desk, failures, listed, opened, slow_down, texts
+from support import Desk, before_request, failures, listed, opened, slow_down, texts
 
 from notices_mcp.models import AttachmentStatus, ErrorCode
 from notices_mcp.service import NoticeQuery, NoticeResult, PortalStatus
@@ -172,5 +173,27 @@ def test_a_call_that_does_not_get_its_turn_in_time_says_so(tmp_path: Path) -> No
         assert failures(result) == [(a, NOT_COMPLETED)]
         assert result.portal.reason is NOT_COMPLETED
         assert opened(portal) == []
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_when_the_server_stops_no_further_notice_is_opened(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a"), FakeNotice("b"), FakeNotice("c")])
+
+    async def scenario(desk: Desk) -> None:
+        ids = await listed(desk)
+        finishing: list[asyncio.Task[None]] = []
+        before_request(
+            portal,
+            "funcForm%3Aopen",
+            lambda: finishing.append(asyncio.create_task(desk.service.finish())),
+        )
+        result = await desk.service.get_notices(NoticeQuery(tuple(ids)))
+        await finishing[0]
+        done = len(opened(portal))
+        assert 1 <= done < 3
+        assert [notice.id for notice in result.notices] == ids[:done]
+        assert failures(result) == [(each, NOT_COMPLETED) for each in ids[done:]]
+        assert [notice.unread for notice in portal.notices] == [True, True, True]
 
     Desk(tmp_path, portal).run(scenario)

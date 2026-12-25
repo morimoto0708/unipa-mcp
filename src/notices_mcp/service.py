@@ -382,6 +382,7 @@ class NoticeService:
         self._interrupted: dict[str, VersionDraft] = {}  # by notice, with the files so far
         self._unarchived: dict[str, VersionDraft] = {}  # by notice, oldest first
         self._write_failed = False
+        self._finishing = False
         self._pace = 0.0  # seconds per request, as measured with the latest list
         self._opened = {  # a copy of the journal, in case it cannot be written
             left.notice_id: _Opened(
@@ -397,7 +398,8 @@ class NoticeService:
             self._start(self._restore_at_startup())
 
     async def finish(self) -> None:
-        """Wait until nothing is running on the portal any more."""
+        """Let the running calls only end properly, and wait until nothing uses the portal."""
+        self._finishing = True
         if self._tasks:
             await asyncio.wait(self._tasks)
 
@@ -649,6 +651,8 @@ class NoticeService:
 
     def _keep_reserve(self, visit: _Visit, *, opening: bool = False) -> None:
         """Start a step only if the restoration still fits after it, and let it end in time."""
+        if self._finishing:
+            raise DeadlineReached("the server is stopping")
         restoring = len(self._opened) + opening
         requests = 2 * _LIST_REQUESTS + restoring if restoring else 0
         seconds = (requests + _LOGIN_REQUESTS) * self._pace if restoring else 0

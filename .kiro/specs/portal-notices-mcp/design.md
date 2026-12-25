@@ -544,8 +544,9 @@ All tools are registered with `structured_output=False` and `read_only_hint=True
 | GET | `/healthz` | none | `{"status": "ok"}` | none |
 
 - The token check is a small ASGI wrapper around the SDK app. It requires exactly one `Authorization` header, compares in constant time, and ignores query parameters. The SDK's own verifier is not used because it is tied to OAuth settings.
+- A refused request leaves one log line without its address or headers.
 - `TransportSecuritySettings.allowed_hosts` contains `PUBLIC_HOST`, `localhost`, and `127.0.0.1`.
-- At shutdown the app stops accepting calls and waits up to 20 seconds for running restoration.
+- At shutdown the app stops accepting calls, running calls open no further notice, and the app waits up to 20 seconds for their restoration. This happens inside the ASGI lifespan, because uvicorn ends the process with the original signal right after it.
 
 ## Data Models
 
@@ -589,7 +590,7 @@ erDiagram
 | `internal_error` | Unexpected exception | No detail in the response; type and location in the log |
 | `attachment_failed`, `attachment_changed`, `attachment_too_large_to_relay`, `response_too_large` | Attachment and size limits | Reason and next step |
 
-**Monitoring**: logs go to standard output and contain time, tool name, duration, counts, error codes, and random identifiers. They contain no titles, bodies, file names, URLs, form fields, or exception messages. The `mcp.server.mcpserver` logger is limited to `CRITICAL`, the `httpx2` and `httpcore2` loggers to `WARNING`, and uvicorn's access log is off.
+**Monitoring**: logs go to standard output and contain time, tool name, duration, counts, error codes, and random identifiers. They contain no titles, bodies, file names, URLs, form fields, or exception messages. Library loggers are limited to `WARNING`, and uvicorn's access log is off. Of their messages only the first line of the template and the type of an exception are written, never the values.
 
 ## Testing Strategy
 
