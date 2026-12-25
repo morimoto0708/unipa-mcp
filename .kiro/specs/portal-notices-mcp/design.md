@@ -169,7 +169,7 @@ The pages after login have never been seen. This gate runs **before** `pages`, `
 
 Result: G2 failed and G3 passed on the real portal, also for a notice that was marked as read by opening it (`research.md`, seventh run). The unread mode is therefore `UnreadMode.RESTORE`.
 
-The detail is an update of the dialog `bsd00702:dialogPanel` with its own form. Its buttons for the previous and the next notice are never sent. The attachments need one more request, for the button 添付資料を確認. Each file then takes two: one that makes the portal prepare it (`prepare_fields`) and one that receives it (`download_fields`, read again from the answer to the first).
+The detail is an update of the dialog `bsd00702:dialogPanel` with its own form. Its buttons for the previous and the next notice are never sent. The button 添付資料を確認 is there only if the notice has attachments (seen by the Student in the browser); then one more request lists them, otherwise none is sent. Each file then takes two: one that makes the portal prepare it (`prepare_fields`) and one that receives it (`download_fields`, read again from the answer to the first).
 
 ## System Flows
 
