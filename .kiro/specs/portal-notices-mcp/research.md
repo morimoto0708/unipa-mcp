@@ -165,6 +165,13 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - **Base64 in Claude Code**: a part of 100,000 characters exceeds the client's limit for one result, so the client saves it to a file as well. Nothing is lost, and the text stays out of the context; no change.
 - **Not tested**: claude.ai and Claude Duet, which need HTTPS (G10 stays open for them).
 
+### Deployed container with the real portal, 2026-12-25
+- **Setup**: the Student ran the container from a copy owned by root, called the tools with `curl` on the same machine, and shared only states and counts.
+- **List**: `current`, 89 of 89 notices, 8.2 seconds including the login and the reminder of surveys (`survey_reminder`).
+- **One unread notice**: fetched from the portal with both attachments archived, no failures, 20.6 seconds. In the browser it was still unread.
+- **Log**: only times, tool names, counts, and codes.
+- **Still open for 6.5**: several unread notices in one call, the request count, the list date against the posting period, and claude.ai with HTTPS.
+
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
 - **Findings**: Nothing usable; results were about other products.
