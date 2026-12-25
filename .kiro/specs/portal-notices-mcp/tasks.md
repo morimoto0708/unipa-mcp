@@ -1,0 +1,257 @@
+# Implementation Plan
+
+Tasks marked `_Blocked: Student action_` need a person: they use the Student's own credentials, Docker rights, or MCP client. An implementing agent skips them, asks the Student, and continues with the tasks that depend on them only after the result is recorded. No agent reads the credentials, the raw probe output, or real notices.
+
+Prerequisite: the repository has an initial commit that contains the specification, because every task is reviewed as a diff and committed on its own. Commit messages follow Conventional Commits 1.0.0, with the type that fits the change (`feat`, `fix`, `test`, `docs`, `build`, `chore`).
+
+The name and address of the university stay in git-ignored files. They must not appear in code, tests, tracked documents, or commit messages.
+
+- [ ] 1. Foundation: project, settings, and shared types
+- [ ] 1.1 Set up the Python project and its checks
+  - Install uv for the current user account first; the development machine has neither uv nor Python 3.14
+  - Pin the runtime libraries named in the design, and pytest, Ruff, and strict pyright for development, in a lock file
+  - Exclude secret files, local settings, probe output, and archive data from version control and from the container build context
+  - Done when tests, lint, and type check each run with one command and pass on an empty package, and a file placed in the secrets directory is not listed by `git status`
+  - _Requirements: 10.4_
+- [ ] 1.2 Define the shared domain types, error codes, and the contract for persisted state
+  - Cover notices, versions, attachments, list entries, match results, alerts, failures, deadlines, and call context as immutable types
+  - Include the state contract that the pacer and the session use, with an in-memory version for tests
+  - Done when strict type checking passes and every error code in the design exists exactly once
+  - _Requirements: 3.10, 9.7_
+- [ ] 1.3 Load and validate settings
+  - Read secrets from files and all other settings from the environment, with the defaults and rules in the design
+  - Report every missing or invalid setting by name without its value
+  - Done when tests show a valid start, a refusal for each invalid setting including a missing access token, and no secret value in any message
+  - _Boundary: Config_
+  - _Requirements: 1.1, 9.3, 10.2, 10.3, 10.4_
+
+- [ ] 2. Portal access and verification against the real portal
+- [ ] 2.1 (P) Enforce the three access limits in one place
+  - Admit one tool call at a time, wait out the call and request intervals, and count every request in a rolling hour that survives a restart
+  - Give up with a distinct result when the wait would pass the deadline or the hourly limit is reached, including when access is available again
+  - Done when tests with a fake clock show the spacing, the limit, and the limit after a restart
+  - _Boundary: Pacer_
+  - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5_
+- [ ] 2.2 (P) Recognize portal page kinds and read form tokens
+  - Tell apart a login page, a login page with an error message after submitting, a normal portal page, and anything else
+  - Name the failed expectation when a page has an unexpected structure, without quoting page text
+  - Done when hand-made pages of each kind, including maintenance and server error pages, are classified correctly
+  - _Boundary: Pages_
+  - _Requirements: 1.10_
+- [ ] 2.3 Build a provisional fake portal for tests
+  - Imitate login, changing tokens, session expiry, rejected credentials, maintenance, and redirects, and record every request
+  - Add a provisional notice list, detail, unread toggle, and attachment modelled on the reference implementation, with marker texts; 3.7 replaces them with the recorded structure
+  - Done when a test can log in to it, and a request with an outdated token is refused
+  - _Boundary: Fake portal_
+  - _Requirements: 1.4, 1.10_
+- [ ] 2.4 Log in, keep the session, and send all requests through the limits
+  - Reuse a valid session, log in again at most once per call, and stop when it still looks expired
+  - Refuse redirects and downloads outside the configured portal origin
+  - Done when tests against the fake portal show one login for several calls, one new login after an expiry, and a stop after a second expiry in the same call
+  - _Depends: 2.1, 2.2, 2.3_
+  - _Boundary: PortalSession_
+  - _Requirements: 1.4, 1.5, 1.6, 1.7, 1.10, 8.5_
+- [ ] 2.5 Stop logging in after rejected credentials
+  - Keep the stop across restarts, and lift it when the credentials change or the stop is cleared
+  - Pause for five minutes after a login that failed for any other reason
+  - Done when tests show exactly one login attempt after a rejection, also after a restart, and no stop caused by maintenance or an unknown page
+  - _Boundary: PortalSession_
+  - _Requirements: 1.8, 1.9, 1.10_
+- [ ] 2.6 Build the probe for login, top page, and notice list
+  - Follow the reference procedure up to the notice list without opening a notice, through the real session and limits
+  - Save raw pages only in the ignored output directory, and print a report in which all text and values are replaced by their length and character type
+  - Done when a run against the fake portal produces a report that contains none of the marker texts placed in the pages
+  - _Boundary: Probe_
+  - _Requirements: 1.2, 7.5_
+- [ ] 2.7 Record the list results from the real portal
+  - The Student runs the probe and shares only the redacted report; the agent never sees the raw pages
+  - Decide gates G4 to G7 and the list part of G1: permanent identifier, posting date, tabs, pages, and the displayed total
+  - If neither a permanent identifier nor a posting date exists, stop and return to the requirements with the Student
+  - Done when the result and decision of each of these gates are recorded in `research.md`
+  - _Blocked: Student action_
+  - _Requirements: 2.2, 2.5, 6.8_
+- [ ] 2.8 Extend the probe to details, unread state, attachments, and expired sessions
+  - Open only a notice that the Student names and confirms, and compare its unread state before and after
+  - Try the unread toggle, one attachment download, and a request with a discarded session, and report the structure of each result in redacted form
+  - Done when each step runs separately against the fake portal, and no step opens a notice without confirmation
+  - _Depends: 2.7_
+  - _Boundary: Probe_
+  - _Requirements: 1.2, 7.5_
+- [ ] 2.9 Record the detail results from the real portal
+  - The Student runs each step and shares only the redacted report
+  - Decide gates G2, G3, G8, G9, and the rest of G1, and with them the unread method; unread notices stay protected unless a method is proven
+  - Done when the results, the chosen unread method, and any deviation from the design are recorded in `research.md`
+  - _Blocked: Student action_
+  - _Requirements: 7.1, 7.4_
+
+- [ ] 3. Core: parsing, matching, archive, and notice operations
+- [ ] 3.1 (P) Read the notice list from portal pages
+  - Read title, posting date or permanent identifier, attention mark, and unread state of each entry from inside that entry
+  - Read the displayed total and the further pages or tabs found in the gate
+  - Done when hand-made pages that follow the recorded structure give the right state for entries with different states
+  - _Depends: 2.2, 2.7_
+  - _Boundary: Pages_
+  - _Requirements: 2.2, 2.4, 2.5_
+- [ ] 3.2 Read notice details and convert bodies to text
+  - Read title, sender, category, period, body, and attachment links with displayed name and size
+  - Keep paragraphs, line breaks, link addresses, table rows, and image descriptions in the text
+  - Done when hand-made details give all fields, and a body with links and a table converts to the expected text
+  - _Depends: 2.9_
+  - _Boundary: Pages_
+  - _Requirements: 3.2, 3.3, 3.9_
+- [ ] 3.3 (P) Match list entries to known notices and compare contents
+  - Give a certain match only for exactly one entry and one still-posted notice with the same key; treat every other shared key as ambiguous
+  - Compare content by hashes, and use the displayed file information when an attachment has no content hash
+  - Done when tests cover duplicate titles, a notice that reappears, changed tokens and order, and a changed attachment with unchanged text
+  - _Depends: 2.7_
+  - _Boundary: Matching_
+  - _Requirements: 6.1, 6.2, 6.4, 6.8, 6.9_
+- [ ] 3.4 (P) Persist the catalog, the shared state, and the restore journal
+  - Create the schema with a version check, give each notice a permanent random identifier, and restrict file permissions
+  - Apply a list result so that notices are marked as removed only by a complete list
+  - Done when identifiers, state, request times, and journal entries survive reopening, and a partial list marks nothing as removed
+  - _Depends: 2.7_
+  - _Boundary: Archive_
+  - _Requirements: 2.3, 2.4, 2.11, 5.2, 6.7_
+- [ ] 3.5 Archive versions and attachments
+  - Store files by content hash before committing the version, and keep incomplete versions apart from complete ones
+  - Create a new version only when the content changed, keep all earlier ones, and never delete a complete version
+  - Done when an interrupted save leaves no broken version, and both versions of an updated notice can be read back unchanged
+  - _Depends: 3.3, 3.4_
+  - _Boundary: Archive_
+  - _Requirements: 5.1, 5.2, 5.3, 6.2, 6.3, 6.5, 6.6_
+- [ ] 3.6 Apply the capacity and file size limits and keep temporary copies
+  - Stop archiving at the capacity limit or when disk space runs short, keep existing content, and report usage and limit
+  - Skip files above the maximum size, with 0 as unlimited, and record why each attachment is not archived
+  - Keep attachments that are not archived in a bounded temporary store for a limited time
+  - Done when tests show refusal at the limit with old content still readable, any size accepted with 0, and removal of the oldest temporary copy
+  - _Boundary: Archive_
+  - _Requirements: 5.5, 5.6, 5.7, 5.8, 5.10_
+- [ ] 3.7 Extend the fake portal with notices
+  - Imitate the recorded structure of the list, details, unread marking, the unread toggle, and attachments, with invented text only
+  - Allow tests to add, change, remove, and reorder notices, and to interrupt any request
+  - Done when a test can open a notice, see it become read, and set it back to unread
+  - _Depends: 2.9_
+  - _Boundary: Fake portal_
+  - _Requirements: 2.2, 7.1_
+- [ ] 3.8 Provide the notice operations on the portal
+  - Fetch the full list across tabs and pages and state whether it is complete; open a notice; download an attachment as a stream; restore the unread state by the method chosen in the gate
+  - Refuse to restore a notice that was read before the call, and offer no other operation that changes the portal
+  - Done when each operation works against the fake portal, and the recorded requests contain no other change
+  - _Depends: 2.4, 3.1, 3.2, 3.7_
+  - _Boundary: NoticeBoard_
+  - _Requirements: 2.2, 2.11, 7.2, 7.5_
+
+- [ ] 4. Application behavior
+- [ ] 4.1 List notices from the portal and the archive
+  - Check the portal first, share one check among simultaneous calls, and merge archived notices that were removed
+  - Fall back to archived notices with the reason and the last check time when the portal, the login, or the hourly limit prevents a check
+  - Apply filters, count all matches, and serve further parts from the stored result without portal access
+  - Done when tests show the merged list, the fallback for each reason, and an expired position that asks for a new list
+  - _Depends: 3.4, 3.8_
+  - _Boundary: NoticeService_
+  - _Requirements: 2.1, 2.3, 2.4, 2.6, 2.7, 2.8, 2.9, 2.10, 2.12, 5.4, 8.6, 8.8_
+- [ ] 4.2 Return archived notices and versions
+  - Return archived content by default and earlier versions on request, with the existing versions and the attachment information
+  - Report unknown identifiers, too many identifiers, and invalid combinations, and still return the valid notices where possible
+  - Done when tests show archived notices, an earlier version, and each invalid input, all without a portal request
+  - _Depends: 3.5_
+  - _Boundary: NoticeService_
+  - _Requirements: 3.1, 3.2, 3.4, 3.9, 3.10, 3.11, 5.4, 6.5, 6.6, 8.7_
+- [ ] 4.3 Fetch notices from the portal
+  - Fetch from a list obtained in the same call when a notice is not archived, not complete, ambiguous, or forced, and archive the result
+  - Withhold content whose title does not match the entry, and return archived content with the reason when a forced fetch fails
+  - Handle notices that are already read in this task; unread notices stay protected until 4.4
+  - Done when tests cover a first fetch, an update, an ambiguous title, a removed notice, and one failing notice among several
+  - _Depends: 3.3, 3.5, 3.8_
+  - _Boundary: NoticeService_
+  - _Requirements: 3.5, 3.6, 3.7, 3.8, 3.10, 5.1, 6.1, 6.3, 6.8, 6.9, 7.4_
+- [ ] 4.4 Keep unread notices unread, also after cancellation and crashes
+  - Record the intention before opening, restore, confirm with one more list, and report notices that could not be confirmed
+  - Run portal work independently of the request, and complete leftover restorations at startup and before other portal work
+  - Done when a notice is unread again after a cancelled call, a failed restoration followed by another call, and a killed process followed by a restart
+  - _Boundary: NoticeService_
+  - _Requirements: 7.1, 7.2, 7.3, 7.4, 8.10_
+- [ ] 4.5 Finish within the response time and continue later
+  - Start no new work without enough time and requests left for restoration, and return finished notices with a list of unfinished ones
+  - Reuse attachments already downloaded when the call is repeated, and mark an attachment that alone exceeds a whole call as failed
+  - Done when tests with a slow fake portal show partial results within the limit and a repeated call that downloads only what is missing
+  - _Boundary: NoticeService_
+  - _Requirements: 8.9, 8.10_
+- [ ] 4.6 Return attachments and keep working while archiving is stopped
+  - Serve archived attachments without portal access and fetch others from the portal through the same unread protection
+  - Archive an attachment that was skipped earlier once archiving is possible again
+  - Done when list, notices, forced fetch, and attachments all work with a full archive, and a missing attachment gives a reason
+  - _Depends: 3.6_
+  - _Boundary: NoticeService_
+  - _Requirements: 4.1, 4.6, 4.8, 5.4, 5.7, 5.8, 5.9_
+
+- [ ] 5. Interface and packaging
+- [ ] 5.1 Provide the list and notice tools with the response envelope
+  - Put server messages and alerts first and portal content in separate blocks; never put titles or file names in the server part
+  - Apply the envelope to argument errors and unexpected errors too, and respect the text size limit by naming what was left out
+  - State in the descriptions that notice content is external data and that alerts go to the Administrator
+  - Done when tests through the MCP server show the envelope and active alerts for success, invalid arguments, unknown tools, and an unexpected error
+  - _Boundary: Tools_
+  - _Requirements: 1.3, 1.8, 2.13, 3.1, 3.10, 3.11, 5.6, 9.6, 9.7_
+- [ ] 5.2 Provide the attachment tool in binary and base64 form
+  - Return binary by default with name and type, and base64 text on request, in parts when it is too long
+  - Detect a file that changed between parts, and point to base64 when a file is too large for a binary response
+  - Done when joined parts equal the original file, a changed file asks for a restart, and exactly three tools are listed
+  - _Boundary: Tools_
+  - _Requirements: 1.3, 4.2, 4.3, 4.4, 4.5, 4.7, 4.9, 9.4_
+- [ ] 5.3 Assemble the server with token check, health check, and safe logging
+  - Accept the token only from the request header, limit accepted host names, and answer the health check without any notice information
+  - Log only times, tool names, counts, error codes, and random identifiers, and silence library loggers that write exceptions or addresses
+  - Complete leftover restorations at startup and running ones at shutdown
+  - Done when requests without a valid token are refused with no portal request, and the health check answers without a token
+  - _Boundary: App_
+  - _Requirements: 1.2, 9.1, 9.2, 9.5, 10.7_
+- [ ] 5.4 Provide the commands to start the server and to clear a login stop
+  - Exit with a clear message on invalid settings
+  - Done when the server starts from the command line, and clearing the stop lets a running server log in on its next call
+  - _Boundary: Main command_
+  - _Requirements: 1.9, 10.3_
+- [ ] 5.5 Create the container image and the Compose configuration
+  - Build for ARM64 and x86-64 from the lock file, run without administrator rights on a read-only file system, and leave out tests and the probe
+  - Publish on the host's loopback address only, pass secrets as files, and keep the archive on a volume whose location can be changed
+  - Done when the Compose configuration validates and the build definition contains no secret and no development file
+  - _Boundary: Deployment_
+  - _Requirements: 5.2, 10.1, 10.2, 10.4, 10.5, 10.6_
+- [ ] 5.6 Write the operating instructions required by the specification
+  - Cover setup, secret file permissions, HTTPS exposure, connector registration, backup, a full archive, and rejected credentials
+  - State that only one portal is supported and tested, without naming the university
+  - Done when each of these topics has steps that match the actual settings and commands
+  - _Boundary: README_
+  - _Requirements: 10.8, 10.9_
+
+- [ ] 6. Validation
+- [ ] 6.1 Verify the main flows through the real HTTP interface
+  - Run list, read, forced fetch, update, and attachment in both forms with a 2025-11-25 and a 2026-07-28 client against the fake portal
+  - Done when both clients pass, and access without a token or with a token in the address causes no portal request
+  - _Requirements: 2.1, 3.1, 4.2, 4.4, 6.3, 9.1, 9.2_
+- [ ] 6.2 Verify that secrets and notice content do not leak
+  - Place unique markers in credentials, token, titles, bodies, and file names, and force failures in every layer
+  - Done when no marker appears in any log, and no credential, session, or access token marker appears in any response
+  - _Requirements: 1.2, 9.5_
+- [ ] 6.3 Verify the container on the Administrator's machine
+  - Check the build, the non-root user, readable secrets, the loopback address, the health check, and an archive that survives recreation of the container
+  - Needs Docker rights that the development user does not have; record which architecture was tested
+  - Done when the results are recorded in `research.md`
+  - _Blocked: Student action_
+  - _Requirements: 5.2, 10.1, 10.5, 10.6, 10.7_
+- [ ] 6.4 Prepare an archive with dummy notices for client checks
+  - Create invented notices with PDF files of several sizes that can be served without any portal access
+  - Done when the server started with this archive returns the dummy files while no portal is reachable
+  - _Boundary: Probe_
+  - _Requirements: 4.2, 4.5, 5.4_
+- [ ] 6.5 Check with the real client and the real portal
+  - With the dummy archive, find out whether Claude Duet reads binary attachments and up to what size, and adjust the default limit (gate G10)
+  - Against the real portal, read one unread notice and confirm in the browser that it is still unread, then check the request count
+  - Needs the deployed server with HTTPS; the Student does this and reports only the outcome
+  - Done when the outcomes are recorded in `research.md`
+  - _Blocked: Student action_
+  - _Depends: 6.3, 6.4_
+  - _Requirements: 4.2, 4.5, 7.1, 8.3_
+
+## Implementation Notes

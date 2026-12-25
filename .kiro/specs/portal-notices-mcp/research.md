@@ -1,0 +1,108 @@
+# Research & Design Decisions
+
+## Summary
+- **Feature**: `portal-notices-mcp`
+- **Discovery Scope**: New Feature / Complex Integration (full discovery, 2026-12-25)
+- **Key Findings**:
+  - The chosen Python stack works as an MCP server on Python 3.14 for both current and 2025-era clients.
+  - The SDK's default error path skips our alerts and logs exception messages; one method override fixes both.
+  - The RX list has a per-notice unread checkbox that users can change, so restoring the unread state is plausible. It is unproven on the target portal.
+
+Earlier findings (delivery of attachments, login page of the target portal, comparison of languages) are in [brief.md](./brief.md) and are not repeated here.
+
+## Research Log
+
+### MCP Python SDK 2.4.1 on Python 3.14.11
+- **Context**: Running the Python stack as a server had not been verified.
+- **Sources Consulted**: Installed SDK source; local prototype on ARM64; https://py.sdk.modelcontextprotocol.io/v2/run/deploy/
+- **Findings**:
+  - `stateless_http=True, json_response=True` served a raw 2025-11-25 client and the SDK's current client.
+  - A wrapper around the ASGI app gave 401 without a token and with a token in the query. `custom_route` serves `/healthz` without the token.
+  - Host names outside `allowed_hosts` get 421, so the public host must be configurable.
+  - `CallToolResult` with two text blocks and with `EmbeddedResource.blob` passes unchanged when `structured_output=False`.
+  - Argument errors are answered by the SDK before the tool runs. Unexpected exceptions are logged with message and traceback. Overriding the public method `call_tool` handled both; a marker string in an exception no longer reached the log.
+  - The SDK's token verifier requires OAuth `AuthSettings`.
+- **Implications**: Response envelope, `call_tool` override, token wrapper, and `PUBLIC_HOST` in the design.
+
+### HTTP client
+- **Context**: The brief proposed `httpx`.
+- **Sources Consulted**: Package metadata of `mcp` 2.4.1; https://httpx2.pydantic.dev/migration/ ; https://py.sdk.modelcontextprotocol.io/migration/
+- **Findings**: `mcp` depends on `httpx2`, a fork of httpx 0.28.1 with the same public API, maintained by Pydantic Services. `mcp` no longer installs `httpx`.
+- **Implications**: Use `httpx2`. One HTTP stack instead of two.
+
+### RX notice pages, from the `get-unipa` source
+- **Context**: Reference for the procedure after login (MIT, unmaintained since 2022, not executed).
+- **Sources Consulted**: https://github.com/book000/get-unipa
+- **Findings**:
+  - After login it posts to the top page once more, because surveys may be shown first. The notice page is opened through `menuForm` with the ID of the menu item 掲示板.
+  - Requests are ordinary form posts that return full pages.
+  - The second tab panel is used as the "all" tab. Entries are `div.ui-scrollpanel > div.alignRight`; the link's `onclick` holds the parameters for opening the detail.
+  - The detail table has the labels 件名, 差出人, カテゴリ, 掲示期間, and 本文.
+  - Each entry has two checkboxes, flag and unread. The code calls unread "ユーザーが設定可能" (can be set by the user), but marking as unread is not implemented.
+  - Defect: the checkboxes are looked up in the whole panel, so every notice gets the state of the first one.
+- **Implications**: Starting point for `pages` and `board`; per-entry parsing; gates G2 to G8.
+
+### Unread behavior in public manuals
+- **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
+- **Findings**: Nothing usable; results were about other products.
+- **Implications**: Can only be answered on the real portal (G2, G3).
+
+### Parser speed
+- **Findings**: 500 synthetic entries (166 KB): `html5lib` 0.22 s, `html.parser` 0.09 s, same result. No deprecation warning on Python 3.14.
+- **Implications**: Speed is irrelevant next to the 1-second request interval. `html5lib` stays because it follows browser rules and the reference implementation used it on real RX pages. `lxml` was not measured.
+
+### Compose secrets
+- **Sources Consulted**: https://docs.docker.com/reference/compose-file/container-spec/ ; https://www.github.com/moby/moby/issues/40046 ; Docker forum threads
+- **Findings**: File-based secrets are bind mounts. Users report that `uid`, `gid`, and `mode` are ignored outside Swarm. Not tested here, because the development user cannot use Docker.
+- **Implications**: The README sets permissions on the host files; the container test confirms it.
+
+## Architecture Pattern Evaluation
+
+| Option | Description | Strengths | Risks / Limitations | Notes |
+|--------|-------------|-----------|---------------------|-------|
+| Layered single process | Fixed import direction, one orchestrator | Small, one place for limits | Orchestrator is the largest module | Selected |
+| Ports and adapters | Interfaces around the portal and storage | Swappable | Interfaces with a single implementation | Rejected; the mock transport already gives testability |
+| Queue and worker | Calls enqueue portal jobs | Survives long work | More state and a polling contract for the agent | Rejected |
+
+## Design Decisions
+
+### Synthesis outcomes
+- **Generalization**: list, notice, attachment, and restoration traffic all pass one `Pacer` and one `PortalSession`, neither of which knows about notices; they persist state through a small `StateStore` protocol. Later specs (timetable and others) can reuse them.
+- **Adopted**: MCP SDK, `httpx2`, Beautiful Soup, `sqlite3`, `scrypt` from the standard library.
+- **Built**: token wrapper (the SDK option needs OAuth), pacer (a persisted rolling hour plus two intervals is about one small module), settings loader (`pydantic` is present; `pydantic-settings` would add a dependency for little).
+- **Simplified away**: separate repositories per table, a text module, a plugin mechanism for universities, WAL mode, logout, scheduled cleanup.
+
+### Decision: Restore journal and server-owned portal task
+- **Context**: 7.1 must hold even if the client disconnects or the process dies.
+- **Alternatives Considered**: 1. Restore in a `finally` block. 2. Journal plus a task independent of the request.
+- **Selected Approach**: 2.
+- **Rationale**: A `finally` block does not survive a killed process.
+- **Trade-offs**: One more table; after a crash, the server accesses the portal once at startup.
+
+### Decision: Matching is certain or ambiguous, never guessed
+- **Context**: 6.8 and 6.9.
+- **Selected Approach**: Ambiguous entries are fetched; without equal content they become separate notices.
+- **Trade-offs**: An update in an ambiguous group appears as a new notice rather than a new version. The opposite error would show the wrong notice.
+- **Follow-up**: G4 and G5 decide the list key.
+
+### Decision: Temporary copies of attachments that are not archived
+- **Context**: 4.4, 4.6, and 5.9. Fetching the file again for every base64 part would cost one portal call per part.
+- **Selected Approach**: A bounded spool in the container's temporary directory.
+- **Trade-offs**: Uses memory (tmpfs), and files above the spool limit cannot be relayed.
+
+### Decision: Probe run by the Student with a redacted report
+- **Context**: Implementation needs the real page structure, but credentials and personal notices must not reach an LLM during development either.
+- **Selected Approach**: Raw pages stay on the Student's machine; only structure is shared.
+
+## Risks & Mitigations
+- Pages after login differ from the reference — gate before the parsers are finalized.
+- Unread state cannot be restored — `UNAVAILABLE` is the default, so nothing is marked as read.
+- Duet cannot read `blob` — base64, then text extraction as a new proposal to the Student.
+- Portal page change — `PageStructureError` names the failed rule, archived content stays available.
+- `MAX_BINARY_BYTES` of 5 MB may exceed what a client accepts — G10.
+
+## References
+- [MCP Python SDK](https://py.sdk.modelcontextprotocol.io/) — server, deployment, migration
+- [HTTPX2](https://httpx2.pydantic.dev/) — HTTP client
+- [get-unipa](https://github.com/book000/get-unipa) — reference for the procedure only
+- [Compose file: container specification](https://docs.docker.com/reference/compose-file/container-spec/) — secrets

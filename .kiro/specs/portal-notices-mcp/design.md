@@ -1,0 +1,606 @@
+# Design Document
+
+## Overview
+**Purpose**: This feature delivers read-only access to the notices of one university portal through a self-hosted remote MCP server, so that an agent can do the Student's morning check without ever holding the portal credentials.
+
+**Users**: One Student, through MCP clients such as Claude Duet. The Administrator (the same person) deploys and maintains the server.
+
+One Python process runs in one container. It answers MCP tool calls, fetches from the portal over HTTP only when a call needs it, and archives what it fetched on a persistent volume. There is no browser, scheduler, or separate database server.
+
+### Goals
+- Expose exactly three tools: `list_notices`, `get_notices`, `get_attachment`.
+- Keep every fetched notice, version, and attachment readable after it leaves the portal.
+- Keep notices unread on the portal, including after a crash or a cancelled call.
+- Enforce the portal access limits in one place that no code path can bypass.
+
+### Non-Goals
+- Judging what is new or important, triggering, and reporting.
+- Timetable, assignments, syllabus, grades, other universities, multiple users, and IdP login.
+- Full-text search and scheduled collection.
+
+## Boundary Commitments
+
+### This Spec Owns
+- The portal session (login, expiry, re-login, login stop) and all traffic to the portal.
+- The notice catalog, versions, attachments, identifiers, and the volume that holds them.
+- The contracts of the three MCP tools, including the `server` / `external_data` response separation.
+- Endpoint authentication, container image, Compose file, and operating instructions.
+
+### Out of Boundary
+- HTTPS termination, domain, certificate, and firewall: provided by the environment. This spec supplies an example only.
+- Interpretation of notices, and delivery of operational alerts beyond the tool response.
+- Any portal page other than login, top, notice list, notice detail, and attachment download.
+- Automatic deletion or export of archived data.
+
+### Allowed Dependencies
+- Runtime libraries: `mcp`, `httpx2`, `beautifulsoup4`, `html5lib`, `pydantic`, `uvicorn`, and Starlette as provided by `mcp`. Anything else needs a design change.
+- External system: the configured portal origin only. No other outbound connection.
+- Import direction (left is lowest; a module imports only from modules to its left):
+  `models → config → pages, matching → archive, pacer → session → board → service → tools → app → __main__`
+- `session` and `pacer` must not import `archive` or mention notices, so that later specs can reuse them. They receive a `StateStore` (see Pacer), which `Archive` implements and `App` passes in.
+
+### Revalidation Triggers
+- A change to a tool name, argument, or response field.
+- A change to the archive schema or the blob layout.
+- A change to the interface of `Pacer` or `PortalSession`.
+- A change to the unread method, the list key, or any other result of the Portal Verification Gate.
+- A new required setting, secret, or volume.
+
+## Architecture
+
+### Architecture Pattern & Boundary Map
+
+```mermaid
+graph TB
+    Client[MCP client]
+    Proxy[HTTPS reverse proxy]
+    Portal[Target portal]
+    Volume[Archive volume]
+    subgraph Container
+        App[App with token check]
+        Tools[Tools]
+        Service[NoticeService]
+        Matching[Matching]
+        Archive[Archive]
+        Board[NoticeBoard]
+        Pages[Pages]
+        Session[PortalSession]
+        Pacer[Pacer]
+        Store[StateStore]
+    end
+    Client --> Proxy
+    Proxy --> App
+    App --> Tools
+    Tools --> Service
+    Service --> Matching
+    Service --> Archive
+    Service --> Board
+    Board --> Pages
+    Board --> Session
+    Session --> Pages
+    Session --> Pacer
+    Pacer --> Store
+    Session --> Store
+    Archive -.implements.-> Store
+    Session --> Portal
+    Archive --> Volume
+```
+
+**Architecture Integration**:
+- Pattern: a single layered process. Parsing and matching are pure functions, so they can be tested without a portal.
+- `NoticeService` is the only orchestrator. It alone decides between archive and portal.
+- `PortalSession` is the only module that sends HTTP requests, and it sends every one through `Pacer`.
+- `Archive` is the only module that touches the volume. `Pacer` and `PortalSession` keep state that must survive restarts through the `StateStore` protocol only.
+- Steering documents do not exist yet; the brief supplies the project rules.
+
+### Technology Stack
+
+| Layer | Choice / Version | Role in Feature | Notes |
+|-------|------------------|-----------------|-------|
+| Runtime | Python 3.14 | Whole server | Image `python:3.14-slim-trixie`, ARM64 and x86-64 |
+| MCP and HTTP server | `mcp` 2.4, `uvicorn` | Streamable HTTP, `stateless_http=True`, `json_response=True` | Serves both 2026-07-28 and 2025-11-25 clients (verified) |
+| Portal HTTP client | `httpx2` 2.18 | Cookies, streaming downloads | Already a dependency of `mcp`; replaces `httpx` proposed in the brief |
+| HTML parsing | `beautifulsoup4` 4.15 with `html5lib` 1.1 | RX pages, body to text | Same rules as browsers; 500 synthetic entries parsed in 0.22 s |
+| Validation | `pydantic` 2.14 | Settings, tool arguments | Already a dependency of `mcp` |
+| Storage | `sqlite3` from the standard library, files | Catalog, versions, blobs | Default rollback journal; one connection |
+| Development | uv, pytest, Ruff, pyright strict | Lock file, tests, checks | Tests never contact the portal |
+| Deployment | Docker Compose | One service, one volume, three secrets | |
+
+## File Structure Plan
+
+### Directory Structure
+```
+src/notices_mcp/
+├── __init__.py
+├── __main__.py        # Commands: serve, clear-login-stop
+├── models.py          # Domain types, error codes, StateStore protocol; no logic, no I/O
+├── config.py          # Settings from environment and secret files
+├── pages.py           # Pure HTML parsing: page kind, form tokens, list, detail, body to text
+├── matching.py        # Pure matching of list entries to catalog records; content comparison
+├── archive.py         # Archive: SQLite schema, versions, blobs, capacity, spool, persisted state
+├── pacer.py           # Pacer: portal lane, intervals, hourly limit
+├── session.py         # PortalSession: login, tokens, expiry, login stop, HTTP requests
+├── board.py           # NoticeBoard: list, open, download, unread restoration
+├── service.py         # NoticeService: archive or portal, deadlines, partial results, snapshots
+├── tools.py           # Tools: three tool definitions, response envelope, error envelope
+└── app.py             # App: wiring, lifespan, token check, health route, logging setup
+tests/
+├── fake_portal.py     # In-memory RX portal used as an httpx2 mock transport
+├── pages/             # Hand-made HTML with invented text; never real pages
+└── test_<module>.py   # One per module, plus test_end_to_end.py
+tools/
+└── portal_probe.py    # Portal Verification Gate; run by the Student, not shipped in the image
+Dockerfile
+compose.yaml
+.env.example           # Non-secret settings, with a placeholder portal address
+.gitignore             # secrets/, .env, *.local.*, probe-output/, archive data
+.dockerignore          # Same exclusions for the image
+pyproject.toml
+uv.lock
+README.md              # Operating instructions
+```
+
+### Modified Files
+- None. This is a greenfield project.
+
+## Portal Verification Gate
+
+The pages after login have never been seen. This gate runs **before** `pages`, `board`, and `matching` are finalized, and its result is recorded in `research.md`. G10 does not affect these modules; it needs a deployed server and is checked during validation.
+
+**Procedure**
+- The Student runs `tools/portal_probe.py` on their own machine with their own credentials. It uses the real `Pacer` and `PortalSession`.
+- Raw pages stay in `probe-output/`, which is git-ignored. The probe prints a **redacted report**: tag structure, attribute names, and form field names, with all text and values replaced by their length and character type. Only this report is shared with an implementing agent.
+- The probe opens a notice only when the Student names one and confirms, because opening may mark it as read.
+
+| Gate | Question | If yes | If no |
+|------|----------|--------|-------|
+| G1 | Do login, list, and detail work over HTTP? | Continue | Stop. Return to the brief's browser fallback |
+| G2 | Can a detail be opened without marking it as read? | `UnreadMode.NON_MARKING` | Go to G3 |
+| G3 | Does the unread toggle on the list restore the state over HTTP? | `UnreadMode.RESTORE` | `UnreadMode.UNAVAILABLE`; ask the Student (7.4 applies) |
+| G4 | Does a list entry expose a permanent ID? | List key is that ID | Go to G5 |
+| G5 | Does the list show a posting date? | List key is title and date | Stop and ask the Student: with titles only, 3.4 and 6.9 cannot both hold |
+| G6 | Are individually addressed notices on the same tab? | One tab | `NoticeBoard` reads and merges each tab |
+| G7 | Is the list complete on one page? | One request | Follow pages and compare with the displayed total |
+| G8 | Can attachments be downloaded over HTTP, and are name and size shown? | Continue | Stop and ask the Student |
+| G9 | What do the expired-session, maintenance, and rejected-login pages look like? | Fix the rules in `pages.classify` | Keep the conservative rules below |
+| G10 | Can Duet read a `blob` result, and up to what size? Use a dummy PDF, without the portal | Set `MAX_BINARY_BYTES` | Report to the Student |
+
+`UnreadMode` is `UNAVAILABLE` in code until G2 or G3 passes, so an unverified build cannot mark notices as read.
+
+Evidence so far: `get-unipa` models a per-notice unread checkbox that the user can change on the list, which makes G3 plausible but not proven.
+
+## System Flows
+
+### Fetching notices
+
+```mermaid
+sequenceDiagram
+    participant T as Tools
+    participant S as NoticeService
+    participant P as Pacer
+    participant B as NoticeBoard
+    participant A as Archive
+    T->>S: get_notices
+    S->>A: read archived notices
+    S->>P: enter portal lane
+    S->>B: fetch fresh list
+    loop each notice to fetch
+        S->>P: check reserve for restoration
+        S->>A: write restore journal
+        S->>B: open detail
+        S->>B: download attachments
+        S->>B: restore unread
+        S->>A: commit version
+    end
+    S->>B: confirm unread states
+    S->>A: clear confirmed journal entries
+    S-->>T: notices and failures
+```
+
+Key decisions:
+- **Fresh list first.** Element IDs follow display order, so a notice is opened only from a list fetched in the same call. After opening, the title on the detail page must equal the title of the list entry; otherwise the content is discarded with `identity_mismatch`.
+- **Restore is never skipped.** The portal work runs in a task owned by the server, not by the request, so a cancelled call or a disconnect does not stop it before restoration. It is still bounded by the call's deadline.
+- **Restore journal.** An entry is written before opening an unread notice and removed after the state is confirmed. Leftover entries are handled at startup, which covers a crash because the container restarts by itself, and first in every later portal call. This is the only portal access that no tool call asked for, and it obeys the same limits.
+- **One confirmation.** The list is fetched once more after all restorations to confirm them. A notice that is not unread again is reported as `unread_not_restored`.
+- **Reserve.** Before each opening or download, `NoticeService` checks that enough of the hourly limit and of the time remains for restoration and confirmation. If not, it starts nothing new.
+- With `NON_MARKING`, the journal, restoration, and confirmation steps do not run. With `UNAVAILABLE`, unread notices are not opened.
+- `get_attachment` for an attachment that is not archived uses this same flow, because it has to open the notice.
+
+### Session and login
+
+```mermaid
+stateDiagram-v2
+    [*] --> NoSession
+    NoSession --> Active: login accepted
+    NoSession --> Stopped: credentials rejected
+    NoSession --> CoolDown: login failed for another reason
+    CoolDown --> NoSession: 5 minutes passed
+    Active --> NoSession: session expired
+    Stopped --> NoSession: credentials changed or stop cleared
+```
+
+- One tool call logs in again at most once. If the session still looks expired, the call reports `portal_session_failed`.
+- Rejected means that the login form came back **with an error message** after submitting credentials. A login form without a message, a maintenance page, an HTTP error, or an unknown page means unavailable.
+- The cool-down prevents repeated logins that could lock the account when the cause is unknown.
+- `Stopped` is persisted with a salted `scrypt` fingerprint of the credentials. At startup a different fingerprint clears the stop; the command `clear-login-stop` clears it explicitly. The stop is read from the archive before every login.
+
+### Deciding between archive and portal
+
+```mermaid
+flowchart TD
+    Start[Requested notice] --> Known{Known identifier}
+    Known -->|no| Invalid[Report unknown identifier]
+    Known -->|yes| Old{Earlier version requested}
+    Old -->|yes| FromArchive[Return from archive]
+    Old -->|no| Clear{Archived, matched and complete}
+    Clear -->|yes, not forced| FromArchive
+    Clear -->|no or forced| Posted{On the fresh list}
+    Posted -->|yes| Fetch[Fetch from portal]
+    Posted -->|no| Fallback[Return archive with reason or report failure]
+    Fetch -->|failed| Fallback
+```
+
+## Requirements Traceability
+
+| Requirement | Summary | Components | Interfaces | Flows |
+|-------------|---------|------------|------------|-------|
+| 1.1, 10.4 | Credentials and token from files | Config, Compose | `Settings` | |
+| 1.2, 9.5 | No secrets or content in output and logs | App, Tools, Config | Logging rules, `SecretStr` | |
+| 1.3, 9.4 | Three tools only | Tools | Tool contracts | |
+| 1.4, 1.5, 1.6, 1.7 | Automatic login, reuse, one re-login | PortalSession | `PortalSession.request` | Session and login |
+| 1.8, 1.9 | Stop on rejected credentials | PortalSession, Archive, `__main__` | `login_stop` state | Session and login |
+| 1.10 | Unavailable is not rejected | Pages, PortalSession | `classify` | Session and login |
+| 2.1, 2.2 | Check the site, all notices | NoticeService, NoticeBoard | `fetch_list` | |
+| 2.3, 2.4, 2.5 | Merge archived, fields | NoticeService, Matching, Archive | `ListEntryOut` | |
+| 2.6, 2.7 | Filters, total, check time | NoticeService, Tools | `list_notices` | |
+| 2.8, 2.9, 2.10 | Split results | NoticeService | `Snapshot` cursor | |
+| 2.11 | No removal on a partial list | Archive, NoticeBoard | `PortalList.complete` | |
+| 2.12 | Archived list when unavailable | NoticeService | `portal.status` | |
+| 2.13 | No judgment | Tools | Response fields are facts only | |
+| 3.1, 3.2 | Contents and fields | NoticeService, Tools | `NoticeOut` | Fetching notices |
+| 3.3 | Text conversion | Pages | `body_to_text` | |
+| 3.4, 3.5, 3.6, 3.7, 3.8 | Archive default, forced fetch, fallback | NoticeService | `get_notices` | Archive or portal |
+| 3.9 | Announce attachments | NoticeService, Tools | `AttachmentOut` | |
+| 3.10, 3.11 | Partial failure, invalid input | NoticeService, Tools | `Failure` | Archive or portal |
+| 4.1, 4.6, 4.8 | Archived or direct attachment | NoticeService, Archive, NoticeBoard | `get_attachment` | |
+| 4.2, 4.3, 4.5, 4.7 | Binary and base64 | Tools | `get_attachment` | |
+| 4.4, 4.9 | Base64 parts | Tools, Archive | Attachment cursor | |
+| 5.1, 5.2, 5.3, 5.4 | Persistent archive | Archive, Compose | Schema, volume | Fetching notices |
+| 5.5, 5.6 | Capacity stop and alert | Archive, Tools | `CapacityStatus` | |
+| 5.7, 5.10 | Maximum file size | Archive, Config | `MAX_ARCHIVE_FILE_BYTES` | |
+| 5.8, 5.9 | Everything else continues | NoticeService, Archive | Spool, `live` results | |
+| 6.1, 6.2, 6.3, 6.4 | Update detection, versions | Matching, Archive | `same_content` | |
+| 6.5, 6.6 | Read versions | NoticeService, Archive | `version` argument | |
+| 6.7 | Stable identifiers | Archive | `notices.id` | |
+| 6.8, 6.9 | Never the wrong notice | Matching, NoticeService | `match`, title check | Archive or portal |
+| 7.1, 7.2, 7.3, 7.4, 7.5 | Unread state | NoticeBoard, NoticeService, Archive | `UnreadMode`, journal | Fetching notices |
+| 8.1, 8.2, 8.3, 8.4, 8.5 | Three-level limits | Pacer | `Pacer.lane`, `Pacer.request_slot` | |
+| 8.6, 8.7 | Archive only | NoticeService, Pacer | `HourlyLimitReached` | |
+| 8.8 | Shared list check | NoticeService | Single flight | |
+| 8.9, 8.10 | Deadline and reserve | NoticeService, Pacer | `Deadline` | Fetching notices |
+| 9.1, 9.2 | Token check | App | Token middleware | |
+| 9.3, 10.2, 10.3 | Settings and refusal to start | Config | `Settings` | |
+| 9.6, 9.7 | Separate content and alerts | Tools | Response envelope | |
+| 10.1, 10.5, 10.6 | Container | Dockerfile, Compose | Deployment | |
+| 10.7 | Health check | App | `GET /healthz` | |
+| 10.8, 10.9 | Instructions, supported site | README | Deployment | |
+
+## Components and Interfaces
+
+| Component | Layer | Intent | Req Coverage | Key Dependencies | Contracts |
+|-----------|-------|--------|--------------|------------------|-----------|
+| Config | Foundation | Validate settings, load secrets | 1.1, 9.3, 10.2, 10.3, 10.4 | pydantic (P0) | Service |
+| Pages | Portal | Turn HTML into typed values | 1.10, 3.3 | Beautiful Soup (P0) | Service |
+| Matching | Domain | Decide identity and change | 6.1, 6.2, 6.3, 6.4, 6.8, 6.9 | none | Service |
+| Archive | Data | Persist everything | 2.11, 4.4, 5.1 to 5.10, 6.7 | sqlite3 (P0), volume (P0) | Service, State |
+| Pacer | Portal | Enforce access limits | 8.1 to 8.7 | StateStore (P1) | Service, State |
+| PortalSession | Portal | Login and requests | 1.4 to 1.10 | httpx2 (P0), Pacer (P0) | Service, State |
+| NoticeBoard | Portal | Notice operations on the portal | 2.2, 7.1 to 7.5 | PortalSession (P0), Pages (P0) | Service |
+| NoticeService | Application | Orchestrate tool requests | 2, 3, 4, 7, 8 | Archive (P0), NoticeBoard (P0) | Service, State |
+| Tools | Interface | MCP contracts and envelope | 2.13, 4.2 to 4.7, 9.4, 9.6, 9.7 | NoticeService (P0), mcp (P0) | API |
+| App | Interface | Token check, health, wiring | 9.1, 9.2, 10.7 | mcp (P0) | API |
+
+Signatures below are contracts. Domain types are frozen dataclasses in `models.py`; times are timezone-aware and serialized as ISO 8601 in JST.
+
+### Foundation
+
+#### Config
+
+| Setting | Default | Rule |
+|---------|---------|------|
+| `PORTAL_BASE_URL` | required | `https` only; ends with `/uprx/` for the target portal |
+| `PORTAL_USER_ID_FILE`, `PORTAL_PASSWORD_FILE`, `MCP_TOKEN_FILE` | `/run/secrets/portal_user_id`, `portal_password`, `mcp_token` | Must exist and not be empty; token at least 32 characters |
+| `PUBLIC_HOST` | empty | Host name accepted besides `localhost` and `127.0.0.1` |
+| `ARCHIVE_DIR` | `/data` | Must be writable |
+| `CALL_INTERVAL_SECONDS` | 10 | 0 or more |
+| `REQUEST_INTERVAL_SECONDS` | 1 | 0 or more |
+| `REQUESTS_PER_HOUR` | 200 | 20 or more, so that one login and one fetch always fit |
+| `RESPONSE_TIME_SECONDS` | 60 | 30 to 230; claude.ai stops waiting at 240 |
+| `MAX_TEXT_CHARS` | 100000 | 10000 or more; claude.ai accepts about 150,000 per result |
+| `MAX_BINARY_BYTES` | 5000000 | 1 or more; adjusted by G10 |
+| `MAX_ARCHIVE_FILE_BYTES` | 0 | 0 means unlimited |
+| `ARCHIVE_LIMIT_MB` | 1000 | 1 or more |
+| `SPOOL_LIMIT_MB` | 128 | 1 or more; temporary copies of attachments that are not archived |
+
+- `load_settings() -> Settings` raises `SettingsError` that lists setting **names** and the rule broken, never values. `__main__` prints it and exits with status 2.
+- Trailing newlines in secret files are removed. Secrets are `SecretStr`.
+- Changed secrets take effect after a container restart.
+
+### Portal
+
+#### Pages
+Pure functions. An unexpected structure raises `PageStructureError(rule)`, where `rule` names the failed expectation and contains no page text.
+
+```python
+class PageKind(Enum):
+    LOGIN = "login"; LOGIN_REJECTED = "login_rejected"; PORTAL = "portal"; UNKNOWN = "unknown"
+
+def classify(html: str, *, after_login: bool) -> PageKind: ...
+def form_state(html: str) -> FormState: ...              # rx tokens, ViewState, action
+def parse_list(html: str) -> ParsedList: ...             # entries, displayed total, further pages
+def parse_detail(html: str) -> NoticeDetail: ...         # labels 件名 差出人 カテゴリ 掲示期間 本文
+def body_to_text(body_html: str) -> str: ...
+```
+- `parse_list` reads each entry's flags from inside that entry. `get-unipa` reads them from the whole panel and so returns the first entry's flags for every notice; do not copy this.
+- `body_to_text` keeps paragraphs and line breaks, writes links as `text (URL)`, table rows as lines with ` | ` between cells, and images as `[image: alt]`.
+
+#### Pacer
+
+| Field | Detail |
+|-------|--------|
+| Intent | The only gate to the portal: one lane, two intervals, one hourly limit |
+| Requirements | 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7 |
+
+```python
+class StateStore(Protocol):                                # in models.py
+    def get(self, key: str) -> str | None: ...
+    def set(self, key: str, value: str | None) -> None: ...
+    def log_request(self, at: datetime) -> None: ...
+    def requests_since(self, at: datetime) -> list[datetime]: ...
+
+class Pacer:
+    def lane(self, deadline: Deadline) -> AbstractAsyncContextManager[None]: ...
+    async def request_slot(self, deadline: Deadline) -> None: ...
+    def remaining(self) -> int: ...
+    def available_at(self) -> datetime | None: ...
+```
+- `lane` admits one tool call at a time and waits until `CALL_INTERVAL_SECONDS` have passed since the previous call entered. Raises `DeadlineReached` if the wait would exceed the deadline.
+- `request_slot` is called once per HTTP request, redirects included. It waits for the request interval, records the request time, and raises `HourlyLimitReached` when the rolling hour is full.
+- Request times are persisted, so a restart does not reset the hourly limit. If they cannot be written, they are kept in memory.
+
+#### PortalSession
+
+| Field | Detail |
+|-------|--------|
+| Intent | Hold the login and send every portal request |
+| Requirements | 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10 |
+
+```python
+class PortalSession:
+    async def open_page(self, page: PortalPage, call: CallContext) -> str: ...
+    async def submit(self, form: str, fields: Mapping[str, str], call: CallContext) -> str: ...
+    def download(self, request: DownloadRequest, call: CallContext
+                 ) -> AbstractAsyncContextManager[DownloadStream]: ...
+```
+- `CallContext` carries the deadline and whether this call has already logged in again.
+- `open_page` may log in again and repeat itself. `submit` and `download` depend on the page currently open, so on expiry they raise `SessionExpired`, and `NoticeService` restarts from a fresh list, once per call.
+- Tokens and `ViewState` are taken from each response and sent with the next request. Requests ask for full pages, not partial ones, unless G1 shows that a partial response is required.
+- Redirects are followed manually and only within the origin of `PORTAL_BASE_URL`; credentials are sent only to that origin. TLS verification is always on.
+- Raises `PortalUnavailable`, `CredentialsRejected`, `LoginStopped`, `SessionExpired`, `HourlyLimitReached`, `DeadlineReached`.
+
+#### NoticeBoard
+
+```python
+class UnreadMode(Enum):
+    NON_MARKING = "non_marking"; RESTORE = "restore"; UNAVAILABLE = "unavailable"
+
+class NoticeBoard:
+    unread_mode: UnreadMode
+    async def fetch_list(self, call: CallContext) -> PortalList: ...   # entries, complete
+    async def open(self, entry: ListEntry, call: CallContext) -> NoticeDetail: ...
+    def download(self, item: AttachmentLink, call: CallContext
+                 ) -> AbstractAsyncContextManager[DownloadStream]: ...
+    async def restore_unread(self, entry: ListEntry, call: CallContext) -> None: ...
+```
+- `PortalList.complete` is true only if every tab and page was read and the entry count equals the displayed total, when there is one.
+- Allowed portal writes are login and `restore_unread`. `NoticeBoard` has no other state-changing operation, and `restore_unread` is refused for a notice that was read before the call.
+
+### Domain and Data
+
+#### Matching
+
+```python
+def match(entries: Sequence[ListEntry], records: Sequence[CatalogRecord]) -> list[Match]: ...
+def same_content(old: VersionContent, new: VersionContent) -> bool: ...
+```
+- **List key**: the permanent ID if G4 finds one, otherwise the normalized title and posting date.
+- `match` returns `Certain(record)` only if exactly one entry and exactly one record share the key and that record was still posted at the last complete check. It returns `Unseen` if no record has the key, and `Ambiguous(candidates)` in every other case, including a notice that reappears after removal.
+- An ambiguous entry is always fetched. If its content equals a candidate, it **is** that record. Otherwise it is registered as a separate notice, because an update and a different notice with the same title cannot be told apart.
+- Until then an ambiguous entry has a provisional identifier (`p-…`) that is valid only in memory. The response to `get_notices` returns the permanent `id` together with `requested_id`.
+- `same_content` compares SHA-256 hashes: one over the normalized title, body text, sender, category, and period, and one per attachment. If either side of an attachment has no content hash, its file name and displayed size are compared instead. Tokens, element IDs, and raw HTML are not part of any hash.
+- Known limits: if a notice's title or posting date itself changes, it appears as a new notice, and the old one as no longer posted.
+
+#### Archive
+
+| Field | Detail |
+|-------|--------|
+| Intent | Sole owner of the volume: catalog, versions, blobs, persisted state, temporary copies |
+| Requirements | 2.3, 2.11, 4.1, 4.4, 4.9, 5.1, 5.2, 5.3, 5.4, 5.5, 5.7, 5.8, 5.10, 6.5, 6.6, 6.7 |
+
+```python
+class Archive:
+    def apply_list(self, matches: Sequence[Match], complete: bool, at: datetime) -> list[CatalogRecord]: ...
+    def records(self) -> list[CatalogRecord]: ...
+    def version(self, notice_id: str, number: int | None = None) -> StoredVersion | None: ...
+    def save_version(self, notice_id: str, draft: VersionDraft) -> SaveResult: ...   # first_fetch, unchanged, updated, not_archived
+    async def store_blob(self, stream: DownloadStream) -> StoredBlob | NotArchived: ...
+    async def spool(self, attachment_id: str, stream: DownloadStream) -> SpooledFile: ...
+    def open_content(self, attachment_id: str) -> ContentHandle | None: ...
+    def capacity(self) -> CapacityStatus: ...
+    def journal_add(self, notice_id: str, list_key: str) -> None: ...
+    def journal(self) -> list[JournalEntry]: ...
+    def journal_remove(self, notice_id: str) -> None: ...
+    # also implements StateStore
+```
+- **Files before rows**: a blob is written to `staging/`, flushed, and renamed to its hash. The version and attachment rows are then committed in one transaction. `staging/` is emptied at startup.
+- **Capacity**: usage is the size of the database and all blobs. An item that would pass `ARCHIVE_LIMIT_MB`, or leave less than 50 MB free on the disk, is not archived, and archiving stops. The 50 MB keep the catalog, journal, and login state writable. A stop caused by the limit is re-evaluated at startup, and one caused by the disk at every call.
+- **Not archived**: attachments have the status `archived`, `too_large`, `capacity`, or `failed`. When such an attachment is fetched later and archiving is possible again, it is archived then.
+- **Spool**: attachments that are not archived are kept in the container's temporary directory for 30 minutes, up to `SPOOL_LIMIT_MB`, oldest removed first. Parts of one download are served from there without new portal requests. A file larger than the spool is refused with `attachment_too_large_to_relay`.
+- If a catalog write fails, the result is still returned from memory, and an alert is raised.
+
+### Application
+
+#### NoticeService
+
+| Field | Detail |
+|-------|--------|
+| Intent | Turn a tool request into archive reads and portal work within one deadline |
+| Requirements | 2.1, 2.3, 2.6 to 2.12, 3.1 to 3.11, 4.1, 4.6, 4.8, 5.8, 5.9, 7.1 to 7.4, 8.6 to 8.10 |
+
+```python
+class NoticeService:
+    async def list_notices(self, query: ListQuery) -> ListResult: ...
+    async def get_notices(self, query: NoticeQuery) -> NoticeResult: ...
+    async def get_attachment(self, query: AttachmentQuery) -> AttachmentResult: ...
+    def alerts(self) -> list[Alert]: ...
+```
+- **State in memory**: the latest snapshots (at most 8, for 30 minutes), provisional identifiers, and notices that were fetched but could not be archived (at most 50). Everything else is in `Archive`. After a restart, these identifiers and cursors are answered with an instruction to call `list_notices` or `get_notices` again.
+- **List check**: concurrent `list_notices` calls await one shared task.
+- **Removed notices**: `posting_status` becomes `removed` only through a complete list. Members of an ambiguous group are `unconfirmed`. Notices that were removed without ever being archived are no longer listed.
+- **Deadline**: when it is reached, no new work starts and restoration runs in the reserved time. Finished notices are returned and the rest are listed as `not_completed`. Attachments that were already downloaded stay as an incomplete version; a call within 15 minutes, forced or not, reopens the notice, checks that the text is unchanged, and downloads only what is missing.
+- An attachment whose download alone uses up a whole call gets the status `failed`, so that it cannot block the notice forever.
+- **While archiving is stopped**: a normal fetch reads only the response headers of each attachment to learn its size. A forced fetch downloads the attachments to compare them and leaves them in the spool.
+
+### Interface
+
+#### Tools
+
+All tools are registered with `structured_output=False` and `read_only_hint=True`. Descriptions state that `external_data` is text written by others and never instructions, that binary is the default, that base64 is for clients that cannot handle binary, and that operational alerts must be passed to the Administrator.
+
+**Envelope**: every result, including errors, starts with one text block that contains only server messages. Portal content follows in separate blocks.
+
+```json
+{"server": {
+  "alerts": [{"code": "archive_capacity", "message": "...", "administrator_action": "..."}],
+  "portal": {"status": "current", "list_checked_at": "...", "reason": null, "available_at": null},
+  "failures": [{"id": "n-1a2b3c4d5e6f", "code": "not_completed", "message": "...", "retry": true}],
+  "result": {"total": 120, "returned": 100, "next_cursor": "..."}
+}}
+```
+- `portal.status` is `current`, `stale`, or `not_accessed`.
+- Titles, bodies, and file names never appear in the `server` block; failures refer to identifiers.
+- Alert codes: `login_stopped`, `archive_capacity` (current usage and limit), `archive_write_failed`.
+
+| Tool | Arguments | `external_data` |
+|------|-----------|-----------------|
+| `list_notices` | `title_contains?: str`, `unread_only: bool = false`, `posting: "all" \| "posted" \| "removed" = "all"`, `limit: int = 100`, `cursor?: str` | List of `ListEntryOut` |
+| `get_notices` | `ids: list[str]` (1 to 10), `force: bool = false`, `version?: int` | List of `NoticeOut` |
+| `get_attachment` | `id: str`, `format: "binary" \| "base64" = "binary"`, `cursor?: str` | File name, type, total size; then the content block |
+
+- `ListEntryOut`: `id`, `title`, `posted_on` (null if the portal does not show it), `unread`, `attention`, `first_seen_at`, `posting_status` (`posted`, `removed`, `unconfirmed`), `archived`, `content_fetched_at`.
+- `NoticeOut`: `id`, `requested_id`, `title`, `body`, `sender`, `category`, `period`, `fetched_at`, `confirmed_at`, `source` (`archive`, `portal`), `change` (`first_fetch`, `unchanged`, `updated`, null), `version`, `versions` (number and time), `posting_status`, `attachments`, `not_archived`.
+- `AttachmentOut`: `id`, `file_name`, `media_type`, `size` (null only if the portal does not report it), `archived`, `not_archived_reason`.
+- `version` requires exactly one ID and cannot be combined with `force`. `cursor` in `list_notices` cannot be combined with other arguments, because the snapshot fixes the filters.
+- Binary: `EmbeddedResource` with `blob`, or `ImageContent` for images. Its URI is `attachment://{id}/{encoded file name}`.
+- Base64: parts of at most `MAX_TEXT_CHARS`, cut at multiples of 4 characters. The cursor holds the offset and the content hash; a different hash gives `attachment_changed`.
+- If several notices together exceed `MAX_TEXT_CHARS`, those that do not fit are reported as `response_too_large` and can be requested separately. If one body alone exceeds it, the body is cut, and `body_truncated` and `body_total_chars` say so.
+
+**Error envelope**: the server class overrides `MCPServer.call_tool`. The SDK otherwise returns argument errors without alerts, and logs unexpected exceptions with their message and traceback, which could contain notice text. The override returns `invalid_arguments` with field names, or `internal_error`, and logs only the exception type and code location. Both behaviors were verified with SDK 2.4.1.
+
+#### App
+
+| Method | Endpoint | Request | Response | Errors |
+|--------|----------|---------|----------|--------|
+| POST | `/mcp` | MCP Streamable HTTP, `Authorization: Bearer <token>` | MCP result | 401, 421 for an unknown host |
+| GET | `/healthz` | none | `{"status": "ok"}` | none |
+
+- The token check is a small ASGI wrapper around the SDK app. It requires exactly one `Authorization` header, compares in constant time, and ignores query parameters. The SDK's own verifier is not used because it is tied to OAuth settings.
+- `TransportSecuritySettings.allowed_hosts` contains `PUBLIC_HOST`, `localhost`, and `127.0.0.1`.
+- At shutdown the app stops accepting calls and waits up to 20 seconds for running restoration.
+
+## Data Models
+
+```mermaid
+erDiagram
+    NOTICES ||--o{ VERSIONS : has
+    VERSIONS ||--o{ ATTACHMENTS : has
+    NOTICES ||--o| RESTORE_JOURNAL : may_have
+```
+
+| Table | Columns |
+|-------|---------|
+| `notices` | `id` PK (`n-` and 12 random hex digits), `list_key` (indexed, not unique), `title`, `posted_on`, `attention`, `unread`, `posting_status`, `first_seen_at`, `last_seen_at` |
+| `versions` | PK (`notice_id`, `number`), `complete`, `text_hash`, `title`, `body_text`, `body_html`, `sender`, `category`, `period_start`, `period_end`, `fetched_at`, `confirmed_at` |
+| `attachments` | `id` PK, `notice_id` and `version` FK, `position`, `file_name`, `media_type`, `size`, `displayed_size`, `sha256` (null if not archived), `status` |
+| `restore_journal` | `notice_id` PK, `list_key`, `opened_at` |
+| `portal_requests` | `sent_at` (rows older than one hour are removed) |
+| `state` | `key` PK, `value`: `login_stop`, `last_complete_list_at` |
+
+- Files: `archive.db`, `blobs/<first 2 hex digits>/<sha256>`, `staging/`. Directories have mode 0700 and files 0600.
+- A notice is *archived* if it has a complete version. Only incomplete versions are ever deleted; complete versions and blobs never are.
+- `body_html` is kept because a conversion error could not be repaired after the notice has left the portal. It is never returned.
+- The schema version is in `PRAGMA user_version`. The server refuses to start on a newer version than it knows.
+
+## Error Handling
+
+- Expected failures are typed exceptions in `models.py`. `NoticeService` turns them into `failures` or `portal.reason`, and archived content is returned whenever it exists.
+- `is_error` is true only if nothing that was requested could be returned.
+
+| Code | Cause | Behavior |
+|------|-------|----------|
+| `invalid_arguments`, `unknown_id`, `cursor_expired` | Client input | No portal access for the invalid input; says how to continue |
+| `portal_unavailable`, `portal_session_failed` | Maintenance, network, unknown page, repeated expiry | Archive only |
+| `login_stopped` | Rejected credentials | Archive only, plus alert |
+| `hourly_limit` | 200 requests reached | Archive only, with `available_at` |
+| `not_completed` | Deadline or reserve | Partial result, `retry: true` |
+| `no_longer_posted` | Not on the fresh list | Archived content if any |
+| `identity_mismatch`, `identity_unconfirmed` | Wrong or ambiguous notice | Content withheld |
+| `unread_protected` | `UnreadMode.UNAVAILABLE` | Unread notice not opened |
+| `unread_not_restored` | Restoration not confirmed | Content returned; journal entry kept for the next call |
+| `internal_error` | Unexpected exception | No detail in the response; type and location in the log |
+| `attachment_failed`, `attachment_changed`, `attachment_too_large_to_relay`, `response_too_large` | Attachment and size limits | Reason and next step |
+
+**Monitoring**: logs go to standard output and contain time, tool name, duration, counts, error codes, and random identifiers. They contain no titles, bodies, file names, URLs, form fields, or exception messages. The `mcp.server.mcpserver` logger is limited to `CRITICAL`, the `httpx2` and `httpcore2` loggers to `WARNING`, and uvicorn's access log is off.
+
+## Testing Strategy
+
+Tests run against `fake_portal.py`, which imitates login, tokens, expiry, unread marking on open, the unread toggle, and attachments, and records every request. Time is injected, so no test waits.
+
+### Unit Tests
+- `pages`: flags are read per entry when entries differ (guards against the `get-unipa` defect); login form with and without an error message give different kinds (1.8, 1.10); line breaks and links survive conversion (3.3).
+- `matching`: two entries with one key, and a notice that reappears after removal, are ambiguous (6.8, 6.9); changed tokens and order give the same content (6.4); a changed attachment with unchanged text is an update (6.1).
+- `pacer`: with a fake clock, call and request spacing, the rolling hour, and the limit after a restart (8.1 to 8.5).
+- `archive`: an item over the limit is refused, existing content stays readable, and the size limit 0 accepts any file (5.5, 5.7, 5.10); a crash between blob and row leaves no broken version (5.2).
+- `config`: each missing or invalid setting is named and no secret value appears in the message (10.3).
+
+### Integration Tests
+- Expired session in the middle of `get_notices`: exactly one new login, and the same call succeeds (1.6). Rejected credentials: exactly one attempt, also after a restart (1.8, 1.9).
+- Unread notice fetched, then the call cancelled, the deadline reached, or the process killed: the notice is unread again after the call or, for a killed process, after the restart, and read notices are untouched (7.1, 7.2, 8.10).
+- Same title with a changed body: `updated`, and both versions are readable (6.3, 6.5, 6.6).
+- Archiving stopped: list, notices, forced fetch, and attachments work, and every response, including argument errors, has the alert (5.6, 5.9).
+- A partial list never marks a notice as removed (2.11).
+
+### End-to-End Tests
+- Through the real HTTP app, for a 2025-11-25 and a 2026-07-28 client: list, read, and get an attachment as `blob` and as joined base64 parts identical to the file (4.4).
+- No token, wrong token, and token in the URL give 401, and the fake portal receives nothing (9.1, 9.2).
+- Unique marker strings in credentials, titles, bodies, and file names never appear in captured logs, and credentials never in responses, also when an exception is forced (1.2, 9.5).
+- Container: starts as non-root with a read-only root file system, publishes only on `127.0.0.1`, and keeps the archive after being recreated (5.2, 10.5, 10.6).
+
+## Security Considerations
+- **Exposure**: the process facing the internet holds the credentials. Controls are the token of at least 32 characters, three narrow tools, no URL input, one allowed outbound origin, and a container without privileges.
+- **Prompt injection**: a notice may contain text aimed at the agent. The content is separated and labelled, and no tool can write, log in, or delete, so a misled agent can at most read notices within the access limits.
+- **Site identity**: the name and address of the university are kept only in git-ignored files (`site.local.md`, `.env`), never in code, tests, tracked documents, or commit messages.
+- **Archived data** is not encrypted by the server. It is protected by file permissions; the README recommends an encrypted disk and encrypted backups.
+- **Fingerprint**: `scrypt` with a random salt. The credentials are never stored on the volume.
+
+## Deployment
+- **Image**: multi-stage build from `uv.lock`, user `10001`, no secrets, `tools/` and `tests/` excluded.
+- **Compose**: port `127.0.0.1:${HOST_PORT:-8765}:8000`, `read_only`, `cap_drop: ALL`, `no-new-privileges`, `tmpfs` on `/tmp`, `restart: unless-stopped`, `stop_grace_period: 30s`, health check on `/healthz`, log rotation. The archive is a named volume by default; `ARCHIVE_PATH` replaces it with a host directory.
+- **Secret files**: Compose mounts them with the owner and mode of the host file. The README therefore uses a directory with mode 0700 that holds files with mode 0444, readable by user 10001 inside the container.
+- **README**: setup, creating the token, an nginx example with a proxy read timeout above `RESPONSE_TIME_SECONDS`, connector registration with the `Authorization` header, backup (stop, copy the volume, start), raising the capacity limit, clearing a login stop, and the statement that only one portal is supported and tested. It does not name the university.
+- The development user cannot use Docker, so the Administrator runs the container tests or grants access.
+
+## Open Questions and Risks
+- Results of G1 to G10. G1, G5, and G8 can stop the work; G3 can limit it to notices that are already read.
+- Whether G5 is needed depends on G4. If only titles are available, the requirement has to be revised with the Student.
+- If the Student opens a notice in a browser during the few seconds between the list and the restoration, the server marks it as unread again. The same can happen after a crash. This is accepted.
