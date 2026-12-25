@@ -159,3 +159,23 @@ def before_request(portal: FakePortal, part: str, act: Callable[[], object]) -> 
             act()
 
     portal.before_answer = check
+
+
+def slow_down(desk: Desk, seconds: Callable[[bytes], float]) -> None:
+    """Let each answer of the portal take some time, and time out at the deadline of the call."""
+    latest = Deadline(0)
+    request_slot = desk.pacer.request_slot
+
+    async def remember_deadline(deadline: Deadline) -> None:
+        nonlocal latest
+        await request_slot(deadline)
+        latest = deadline
+
+    def answer(request: httpx2.Request) -> None:
+        needed, left = seconds(request.content), latest.remaining(desk.clock)
+        desk.clock.elapsed += min(needed, left)
+        if needed > left:
+            desk.portal.fail_next_with = TimeoutError()
+
+    desk.pacer.request_slot = remember_deadline
+    desk.portal.before_answer = answer

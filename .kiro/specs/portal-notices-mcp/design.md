@@ -204,7 +204,7 @@ Key decisions:
 - **Restore journal.** An entry is written before opening an unread notice and removed after the state is confirmed. Leftover entries are handled at startup, which covers a crash because the container restarts by itself, and first in every later portal call. This is the only portal access that no tool call asked for, and it obeys the same limits.
 - **One restoration for the whole call.** All opened notices are restored together at the end, from one fresh list, because each fresh list costs up to four requests. The list is then fetched once more to confirm them. A notice that is not unread again is reported as `unread_not_restored`, also by `list_notices`.
 - **Like notices after a crash.** The journal holds only the list key. If more notices with that key are read than were opened here, nobody can tell which one the Student has read. Then nothing is changed, the notice is reported once, and the entry is removed.
-- **Reserve.** Before each opening or download, `NoticeService` checks that enough of the hourly limit and of the time remains for restoration and confirmation. If not, it starts nothing new.
+- **Reserve.** Before each opening or download, `NoticeService` checks that enough of the hourly limit and of the time remains for restoration and confirmation. If not, it starts nothing new. The reserve is two lists of four requests and one request per opened notice, and in time also a new login, because a download that is cut off loses the session. Seconds per request are measured with the list of the same call. Notices that were read before need no reserve.
 - With `UNAVAILABLE`, unread notices are not opened.
 - `get_attachment` for an attachment that is not archived uses this same flow, because it has to open the notice.
 
@@ -370,7 +370,7 @@ class Pacer:
     def lane(self, deadline: Deadline) -> AbstractAsyncContextManager[None]: ...
     async def request_slot(self, deadline: Deadline) -> None: ...
     def remaining(self) -> int: ...
-    def available_at(self) -> datetime | None: ...
+    def available_at(self, requests: int = 1) -> datetime | None: ...   # for so many requests
 ```
 - `lane` admits one tool call at a time and waits until `CALL_INTERVAL_SECONDS` have passed since the previous call entered. Raises `DeadlineReached` if the wait would exceed the deadline.
 - `request_slot` is called once per HTTP request, redirects included. It waits for the request interval, records the request time, and raises `HourlyLimitReached` when the rolling hour is full.
@@ -494,7 +494,7 @@ class NoticeService:
 - **List check**: concurrent `list_notices` calls await one shared task.
 - **Removed notices**: `posting_status` becomes `removed` only through a complete list. Members of an ambiguous group are `unconfirmed`. Notices that were removed without ever being archived are no longer listed.
 - **Deadline**: when it is reached, no new work starts and restoration runs in the reserved time. Finished notices are returned and the rest are listed as `not_completed`. Attachments that were already downloaded stay as an incomplete version; a call within 15 minutes, forced or not, reopens the notice, checks that the text is unchanged, and downloads only what is missing.
-- An attachment whose download alone uses up a whole call gets the status `failed`, so that it cannot block the notice forever.
+- An attachment whose download alone uses up a whole call gets the status `failed`, so that it cannot block the notice forever. A notice that was cut off comes first in the next call, so that its attachment has the call for itself.
 - **While archiving is stopped**: a normal fetch takes the size of each attachment from the list of files and downloads nothing, because the portal does not announce sizes in its headers (G8). A forced fetch downloads the attachments to compare them and leaves them in the spool.
 
 ### Interface

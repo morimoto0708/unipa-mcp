@@ -45,7 +45,7 @@ class Pacer:
         self._store = store
         self._clock = clock
         self._call_interval = call_interval
-        self._request_interval = request_interval
+        self.request_interval = request_interval
         self._requests_per_hour = requests_per_hour
         self._lane = asyncio.Lock()
         self._request_turn = asyncio.Lock()
@@ -70,7 +70,7 @@ class Pacer:
         try:
             self._check_hourly_limit()
             await self._wait_until(self._next_request_at, deadline)
-            self._next_request_at = self._clock.monotonic() + self._request_interval
+            self._next_request_at = self._clock.monotonic() + self.request_interval
             self._count(self._clock.now())
         finally:
             self._request_turn.release()
@@ -80,11 +80,11 @@ class Pacer:
         self._forget_old_requests()
         return max(0, self._requests_per_hour - len(self._sent))
 
-    def available_at(self) -> datetime | None:
-        """When the hourly limit allows the next request; None if it does now."""
-        if self.remaining() > 0:
-            return None
-        return self._sent[len(self._sent) - self._requests_per_hour] + _HOUR
+    def available_at(self, requests: int = 1) -> datetime | None:
+        """When the hourly limit allows this many requests; None if it does now."""
+        requests = min(requests, self._requests_per_hour)
+        missing = requests - self.remaining()
+        return self._sent[missing - 1] + _HOUR if missing > 0 else None
 
     def _check_hourly_limit(self) -> None:
         available_at = self.available_at()

@@ -63,6 +63,12 @@ _SNAPSHOT_SECONDS = 30 * 60
 _MAX_UNARCHIVED = 50
 _RESUME_WITHIN = timedelta(minutes=15)
 
+# What a call may still have to send to make its opened notices unread again: two lists, one
+# request for each notice, and a new login if a file was cut off.
+_LIST_REQUESTS = 4
+_LOGIN_REQUESTS = 5
+_STEP_REQUESTS = 2  # to open a notice, or to fetch a file
+
 # After these, further requests of the same call would fail as well.
 _LASTING = (DeadlineReached, HourlyLimitReached, LoginStopped, SessionExpired, SessionFailed)
 
@@ -227,6 +233,7 @@ class _Answer:
 
     found: dict[str, ReturnedNotice] = field(default_factory=dict[str, ReturnedNotice])
     failures: list[Failure] = field(default_factory=list[Failure])
+    available_at: datetime | None = None  # when the hourly limit allows to go on
 
     def fail(self, notice_id: str, code: ErrorCode, message: str) -> None:
         self.failures.append(
@@ -241,6 +248,19 @@ class _ListCheck:
     listing: _Listing | None
     portal: PortalReport
     failures: tuple[Failure, ...]
+
+
+@dataclass(slots=True)
+class _Visit:
+    """The work of one call on the portal. The deadline in `call` is that of the current step."""
+
+    call: CallContext
+    end: Deadline
+    listing: _Listing
+    answer: _Answer
+    force: bool
+    opened: int = 0
+    received: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +307,7 @@ class NoticeService:
         self._interrupted: dict[str, VersionDraft] = {}  # by notice, with the files so far
         self._unarchived: dict[str, VersionDraft] = {}  # by notice, oldest first
         self._write_failed = False
+        self._pace = 0.0  # seconds per request, as measured with the latest list
         self._opened = {  # a copy of the journal, in case it cannot be written
             left.notice_id: _Opened(left.notice_id, left.list_key, None)
             for left in archive.journal()
@@ -453,12 +474,13 @@ class NoticeService:
             self._check_hourly_limit()
             async with self._pacer.lane(call.deadline):
                 listing = await self._start_list(call)
+                visit = _Visit(call, call.deadline, listing, answer, force)
                 try:
-                    await self._fetch_each(deque(to_fetch), listing, call, answer, force=force)
+                    await self._fetch_each(visit, to_fetch)
                 except Exception:
-                    await self._restore_opened(call)
+                    await self._restore_opened(visit)
                     raise
-                listing = await self._restore_opened(call) or listing
+                await self._restore_opened(visit)
         except NoticesError as error:  # there is no list
             for wanted in to_fetch:
                 if wanted.record:
@@ -468,56 +490,52 @@ class NoticeService:
                     self._fall_back(wanted, IdentityUnconfirmed(message), answer)
             portal = self._stale(error.code)
         else:
-            portal = self._report(listing)
+            portal = self._report(visit.listing)
+            if answer.available_at:
+                portal = replace(portal, available_at=answer.available_at)
         answer.failures.extend(self._not_restored())
         return portal
 
-    async def _fetch_each(
-        self,
-        waiting: deque[_Wanted],
-        listing: _Listing,
-        call: CallContext,
-        answer: _Answer,
-        *,
-        force: bool,
-    ) -> None:
+    async def _fetch_each(self, visit: _Visit, to_fetch: Sequence[_Wanted]) -> None:
         """Fetch one after the other. A failure concerns only one notice, unless it will last."""
+        # What was cut off comes first, so that it has as much time as possible.
+        waiting = deque(sorted(to_fetch, key=lambda wanted: wanted.id not in self._interrupted))
         lost: NoticesError | None = None  # why the session was given up
         while waiting:
             wanted = waiting[0]
             try:
-                answer.found[wanted.id] = await self._fetch_one(wanted, listing, call, force=force)
+                visit.answer.found[wanted.id] = await self._fetch_one(visit, wanted)
             except _LASTING as error:
                 if isinstance(error, SessionExpired) and lost is None:
                     lost = error
                     try:
-                        listing = await self._read_list(call)
+                        visit.listing = await self._read_list(visit.call)
                         continue
                     except NoticesError as reason:
                         error = reason
                 for left in waiting:
-                    self._fall_back(left, error, answer)
+                    self._fall_back(left, error, visit.answer)
                 return
             except NoticesError as error:
-                self._fall_back(wanted, error, answer)
+                self._fall_back(wanted, error, visit.answer)
             waiting.popleft()
 
-    async def _fetch_one(
-        self, wanted: _Wanted, listing: _Listing, call: CallContext, *, force: bool
-    ) -> ReturnedNotice:
-        item = listing.find(wanted)
-        if item.record and not force:  # it may have become clear which notice it is
+    async def _fetch_one(self, visit: _Visit, wanted: _Wanted) -> ReturnedNotice:
+        item = visit.listing.find(wanted)
+        if item.record and not visit.force:  # it may have become clear which notice it is
             stored = self._archived(wanted.id, item.record)
             if stored:
                 return stored
+        if item.entry.unread and self._board.unread_mode is UnreadMode.UNAVAILABLE:
+            raise UnreadProtected("the notice is unread, and there is no way to keep it so")
+        self._keep_reserve(visit, opening=item.entry.unread)
         if item.entry.unread:
-            if self._board.unread_mode is UnreadMode.UNAVAILABLE:
-                raise UnreadProtected("the notice is unread, and there is no way to keep it so")
             self._note_opening(item, wanted.id)
+        visit.opened += 1
         try:
-            detail = await self._board.open(item.entry, call)
+            detail = await self._board.open(item.entry, visit.call)
         except IdentityMismatch as error:
-            for other in listing.posted:
+            for other in visit.listing.posted:
                 if other.entry in error.affected:
                     self._note_opening(other, other.id)
             raise
@@ -534,7 +552,7 @@ class NoticeService:
         files: list[StoredAttachment] = []
         try:
             for link in detail.attachments:
-                files.append(_take(known, link) or await self._receive(link, call))
+                files.append(_take(known, link) or await self._receive(visit, link))
         except NoticesError:
             self._interrupt(item, _with_files(draft, files))
             raise
@@ -563,15 +581,36 @@ class NoticeService:
     def _is_recent(self, draft: VersionDraft | StoredVersion) -> bool:
         return self._clock.now() - draft.fetched_at < _RESUME_WITHIN
 
-    async def _receive(self, link: AttachmentLink, call: CallContext) -> StoredAttachment:
+    def _keep_reserve(self, visit: _Visit, *, opening: bool = False) -> None:
+        """Start a step only if the restoration still fits after it, and let it end in time."""
+        restoring = len(self._opened) + opening
+        requests = 2 * _LIST_REQUESTS + restoring if restoring else 0
+        seconds = (requests + _LOGIN_REQUESTS) * self._pace if restoring else 0
+        if available_at := self._pacer.available_at(requests + _STEP_REQUESTS):
+            raise HourlyLimitReached(available_at)
+        visit.call.deadline = Deadline(visit.end.at - seconds)
+        if visit.call.deadline.remaining(self._clock) < _STEP_REQUESTS * self._pace:
+            raise DeadlineReached("there is not enough time left in this call")
+
+    async def _receive(self, visit: _Visit, link: AttachmentLink) -> StoredAttachment:
         """Fetch and archive a file of the open notice."""
+        self._keep_reserve(visit)
+        started = self._clock.monotonic()
+        visit.received += 1
         kept: StoredBlob | AttachmentStatus = AttachmentStatus.FAILED
-        with suppress(PortalUnavailable):
-            async with self._board.download(link, call) as stream:
+        try:
+            async with self._board.download(link, visit.call) as stream:
                 try:
                     kept = await self._archive.store_blob(stream)
                 except OSError:
                     self._write_failed = True
+        except PortalUnavailable:
+            pass
+        except DeadlineReached:
+            # A file that had a call for itself would never arrive, and would block its notice.
+            alone = visit.opened == visit.received == 1
+            if not alone or self._clock.monotonic() - started < self._response_seconds / 3:
+                raise
         blob = kept if isinstance(kept, StoredBlob) else None
         return StoredAttachment(
             id=new_attachment_id(),
@@ -641,7 +680,12 @@ class NoticeService:
 
     def _fall_back(self, wanted: _Wanted, error: NoticesError, answer: _Answer) -> None:
         """Return what is archived, if anything, together with the reason."""
-        answer.fail(wanted.id, error.code, str(error))
+        message = str(error)
+        if isinstance(error, HourlyLimitReached):
+            answer.available_at = error.available_at
+        if isinstance(error, DeadlineReached):
+            message = f"{message}; repeat the call with this identifier to go on"
+        answer.fail(wanted.id, error.code, message)
         record = wanted.record and next(
             each for each in self._archive.records() if each.id == wanted.id
         )
@@ -667,12 +711,12 @@ class NoticeService:
         """The list that a call starts from. What earlier calls left undone comes first."""
         return await (self._restore(call) if self._opened else self._read_list(call))
 
-    async def _restore_opened(self, call: CallContext) -> _Listing | None:
+    async def _restore_opened(self, visit: _Visit) -> None:
         """End a call. What fails now stays in the journal for the next one."""
+        visit.call.deadline = visit.end
         if self._opened:
             with suppress(NoticesError):
-                return await self._restore(call)
-        return None
+                visit.listing = await self._restore(visit.call)
 
     async def _restore(self, call: CallContext) -> _Listing:
         try:
@@ -741,10 +785,13 @@ class NoticeService:
 
     async def _read_list(self, call: CallContext) -> _Listing:
         """Fetch the list, find out which notices it shows, and update the catalog."""
+        started, allowed = self._clock.monotonic(), self._pacer.remaining()
         try:
             found = await self._board.fetch_list(call)
         except SessionExpired:  # a second time in the same call it is SessionFailed
             found = await self._board.fetch_list(call)
+        average = (self._clock.monotonic() - started) / max(1, allowed - self._pacer.remaining())
+        self._pace = max(average, self._pacer.request_interval)
         at = self._clock.now()
         matches = match(found.entries, self._archive.records())
         records = [each.record if isinstance(each, Certain) else None for each in matches]

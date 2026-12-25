@@ -173,3 +173,20 @@ def test_requests_are_counted_even_if_they_cannot_be_stored() -> None:
         return pacer.remaining()
 
     assert asyncio.run(scenario()) == 198
+
+
+def test_it_is_known_when_several_requests_will_be_possible() -> None:
+    clock, store = FakeClock(), MemoryStateStore()
+    start = clock.now()
+
+    async def scenario() -> None:
+        pacer = Pacer(store, clock, call_interval=0, request_interval=60, requests_per_hour=5)
+        for _ in range(4):
+            await pacer.request_slot(Deadline.after(600, clock))
+        assert pacer.available_at() is None
+        assert pacer.available_at(1) is None
+        assert pacer.available_at(2) == start + timedelta(hours=1)
+        assert pacer.available_at(4) == start + timedelta(hours=1, minutes=2)
+        assert pacer.available_at(99) == pacer.available_at(5)  # more is never possible
+
+    asyncio.run(scenario())

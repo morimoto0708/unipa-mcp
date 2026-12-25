@@ -190,7 +190,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when a notice is unread again after a cancelled call, a failed restoration followed by another call, and a killed process followed by a restart
   - _Boundary: NoticeService_
   - _Requirements: 7.1, 7.2, 7.3, 7.4, 8.10_
-- [ ] 4.5 Finish within the response time and continue later
+- [x] 4.5 Finish within the response time and continue later
   - Start no new work without enough time and requests left for restoration, and return finished notices with a list of unfinished ones
   - Reuse attachments already downloaded when the call is repeated, and mark an attachment that alone exceeds a whole call as failed
   - Done when tests with a slow fake portal show partial results within the limit and a repeated call that downloads only what is missing
