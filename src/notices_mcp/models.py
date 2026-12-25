@@ -331,3 +331,9 @@ class LoginStopped(NoticesError):
 
 class CredentialsRejected(LoginStopped):
     """The portal has just refused the credentials."""
+
+
+class AttachmentTooLarge(NoticesError):
+    """A file that is not archived does not fit into the space for temporary copies either."""
+
+    code = ErrorCode.ATTACHMENT_TOO_LARGE_TO_RELAY

@@ -1,15 +1,17 @@
 """The only owner of the storage: catalog, versions, files, and state that survives a restart."""
 
+import errno
 import hashlib
 import os
 import secrets
 import shutil
 import sqlite3
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import BinaryIO, Self
 
 from notices_mcp.matching import list_key, pair_attachments, text_hash
@@ -17,6 +19,7 @@ from notices_mcp.models import (
     JST,
     Ambiguous,
     AttachmentStatus,
+    AttachmentTooLarge,
     ByteStream,
     CatalogRecord,
     Certain,
@@ -35,7 +38,11 @@ from notices_mcp.models import (
 
 LAST_COMPLETE_LIST = "last_complete_list_at"
 
+MEGABYTE = 1_000_000
+
 _HOUR = timedelta(hours=1)
+_DISK_RESERVE = 50 * MEGABYTE  # keeps the catalog, the journal, and the login state writable
+_SPOOL_SECONDS = 30 * 60
 _SCHEMA_VERSION = 1
 _SCHEMA = """
 CREATE TABLE notices (
@@ -101,6 +108,25 @@ class ArchiveError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class Limits:
+    archive_bytes: int = 1000 * MEGABYTE
+    file_bytes: int = 0  # 0 means unlimited
+    spool_bytes: int = 128 * MEGABYTE
+
+
+@dataclass(frozen=True, slots=True)
+class CapacityStatus:
+    usage_bytes: int
+    limit_bytes: int
+    limit_reached: bool
+    disk_full: bool
+
+    @property
+    def stopped(self) -> bool:
+        return self.limit_reached or self.disk_full
+
+
+@dataclass(frozen=True, slots=True)
 class VersionDraft:
     """A fetched notice. It is incomplete while some of its attachments still have to come."""
 
@@ -113,7 +139,7 @@ class VersionDraft:
 @dataclass(frozen=True, slots=True)
 class SaveResult:
     change: Change | None  # None for an incomplete version
-    version: StoredVersion
+    version: StoredVersion | None  # None if it could not be archived
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +161,12 @@ class ContentHandle:
             return file.read(length)
 
 
+class _Refused(Exception):
+    def __init__(self, status: AttachmentStatus) -> None:
+        super().__init__(status)
+        self.status = status
+
+
 def new_attachment_id() -> str:
     return f"a-{secrets.token_hex(6)}"
 
@@ -142,15 +174,24 @@ def new_attachment_id() -> str:
 class Archive:
     """Implements StateStore. One process opens it at a time."""
 
-    def __init__(self, directory: Path, clock: Clock) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        clock: Clock,
+        limits: Limits | None = None,
+        *,
+        free_space: Callable[[], int] | None = None,
+    ) -> None:
         self._clock = clock
+        self._limits = limits or Limits()
+        self._free_space = free_space or (lambda: shutil.disk_usage(directory).free)
         self._blobs = directory / "blobs"
         self._staging = directory / "staging"
         with suppress(PermissionError):  # a mounted directory may belong to somebody else
             directory.chmod(0o700)
-        database = directory / "archive.db"
-        database.touch(mode=0o600)
-        self._db = sqlite3.connect(database, autocommit=True)
+        self._database = directory / "archive.db"
+        self._database.touch(mode=0o600)
+        self._db = sqlite3.connect(self._database, autocommit=True)
         try:
             self._prepare_schema()
         except BaseException:
@@ -159,8 +200,13 @@ class Archive:
         shutil.rmtree(self._staging, ignore_errors=True)
         for path in (self._blobs, self._staging):
             path.mkdir(mode=0o700, exist_ok=True)
+        self._stored_bytes = sum(path.stat().st_size for path in self._blobs.glob("*/*"))
+        self._limit_reached = self._usage() >= self._limits.archive_bytes
+        self._missing_space = 0  # what the last item needed that did not fit on the disk
+        self._spool = _Spool(clock, self._limits.spool_bytes)
 
     def close(self) -> None:
+        self._spool.close()
         self._db.close()
 
     def __enter__(self) -> Self:
@@ -313,26 +359,24 @@ class Archive:
         pairs = None
         if latest and text_hash(latest.content) == text_hash(draft.content):
             pairs = pair_attachments(latest.content, draft.content)
-        with self._transaction():
-            self._db.execute(
-                "DELETE FROM versions WHERE notice_id = ? AND NOT complete", (notice_id,)
-            )
-            if not draft.complete:
-                change = None
-            elif latest is None:
-                change = Change.FIRST_FETCH
-            elif pairs is None:
-                change = Change.UPDATED
-            else:
-                change = Change.UNCHANGED
-            if latest and pairs is not None and change is Change.UNCHANGED:
-                number = latest.number
+        if latest and pairs is not None and draft.complete:
+            with self._transaction():
+                self._delete_incomplete(notice_id)
                 self._confirm_version(latest, pairs, draft.fetched_at)
-            else:
-                number = self._insert_version(notice_id, draft)
-        saved = self._version("notice_id = ? AND number = ?", notice_id, number)
-        assert saved is not None  # noqa: S101  it has just been written
-        return SaveResult(change, saved)
+            return SaveResult(Change.UNCHANGED, self.version(notice_id))
+        change = None
+        if draft.complete:
+            change = Change.UPDATED if latest else Change.FIRST_FETCH
+        size = _size(draft)
+        if not self._has_room(size, more=size):
+            return SaveResult(change, None)
+        with self._transaction():
+            self._delete_incomplete(notice_id)
+            number = self._insert_version(notice_id, draft)
+        return SaveResult(change, self._version("notice_id = ? AND number = ?", notice_id, number))
+
+    def _delete_incomplete(self, notice_id: str) -> None:
+        self._db.execute("DELETE FROM versions WHERE notice_id = ? AND NOT complete", (notice_id,))
 
     def _insert_version(self, notice_id: str, draft: VersionDraft) -> int:
         content = draft.content
@@ -431,39 +475,87 @@ class Archive:
 
     # --- Files -------------------------------------------------------------------------------
 
-    async def store_blob(self, stream: ByteStream) -> StoredBlob:
-        """Keep a file under its hash. It appears there only when it is whole and on the disk."""
+    async def store_blob(self, stream: ByteStream) -> StoredBlob | AttachmentStatus:
+        """Keep a file under its hash, or tell why it is not archived.
+
+        It appears under its hash only when it is whole and on the disk.
+        """
         staged = self._staging / secrets.token_hex(8)
         try:
-            digest, size = hashlib.sha256(), 0
-            with _create(staged) as file:
-                async for chunk in stream.chunks():
-                    file.write(chunk)
-                    digest.update(chunk)
-                    size += len(chunk)
-                file.flush()
-                os.fsync(file.fileno())
-            target = self._blob(digest.hexdigest())
+            sha256, size = await _receive(stream, staged, self._check_file)
+            target = self._blob(sha256)
             if not target.exists():
                 target.parent.mkdir(mode=0o700, exist_ok=True)
                 staged.rename(target)
+                self._stored_bytes += size
                 for directory in (target.parent, self._blobs):
                     _sync_directory(directory)
+        except _Refused as refusal:
+            return refusal.status
+        except OSError as error:
+            if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                raise
+            # The disk may still report free space, so wait until it reports more than now.
+            self._missing_space = max(1, self._free_space() - _DISK_RESERVE + 1)
+            return AttachmentStatus.CAPACITY
         finally:
             staged.unlink(missing_ok=True)
-        return StoredBlob(digest.hexdigest(), size, stream.media_type)
+        return StoredBlob(sha256, size, stream.media_type)
+
+    def _check_file(self, size: int, more: int) -> None:
+        if 0 < self._limits.file_bytes < size:
+            raise _Refused(AttachmentStatus.TOO_LARGE)
+        if not self._has_room(size, more=more):
+            raise _Refused(AttachmentStatus.CAPACITY)
+
+    async def spool(self, attachment_id: str, stream: ByteStream) -> ContentHandle:
+        """Keep a temporary copy of a file that is not archived."""
+        return await self._spool.add(attachment_id, stream)
 
     def open_content(self, attachment_id: str) -> ContentHandle | None:
+        """The archived file, or else its temporary copy."""
         row = self._db.execute(
             "SELECT sha256 FROM attachments WHERE id = ?", (attachment_id,)
         ).fetchone()
-        if row is None or row["sha256"] is None:
-            return None
-        path = self._blob(row["sha256"])
-        return ContentHandle(path, row["sha256"], path.stat().st_size) if path.exists() else None
+        if row and row["sha256"]:
+            path = self._blob(row["sha256"])
+            if path.exists():
+                return ContentHandle(path, row["sha256"], path.stat().st_size)
+        return self._spool.get(attachment_id)
 
     def _blob(self, sha256: str) -> Path:
         return self._blobs / sha256[:2] / sha256
+
+    # --- Capacity ----------------------------------------------------------------------------
+
+    def capacity(self) -> CapacityStatus:
+        """Whether archiving is stopped, and why.
+
+        The limit stops it until the next start, a full disk only until the item would fit.
+        """
+        if self._free_space() - self._missing_space >= _DISK_RESERVE:
+            self._missing_space = 0
+            disk_full = False
+        else:
+            disk_full = True
+        return CapacityStatus(
+            self._usage(), self._limits.archive_bytes, self._limit_reached, disk_full
+        )
+
+    def _usage(self) -> int:
+        return self._database.stat().st_size + self._stored_bytes
+
+    def _has_room(self, size: int, *, more: int) -> bool:
+        """Whether an item of `size` fits, of which `more` is not on the disk yet."""
+        if self.capacity().stopped:
+            return False
+        if self._usage() + size > self._limits.archive_bytes:
+            self._limit_reached = True
+        elif self._free_space() - more < _DISK_RESERVE:
+            self._missing_space = size
+        else:
+            return True
+        return False
 
     # --- State that survives a restart -------------------------------------------------------
 
@@ -514,6 +606,80 @@ class Archive:
     def journal_remove(self, notice_id: str) -> None:
         with self._transaction():
             self._db.execute("DELETE FROM restore_journal WHERE notice_id = ?", (notice_id,))
+
+
+class _Spool:
+    """Temporary copies, so that the parts of one download need no further portal requests."""
+
+    def __init__(self, clock: Clock, limit: int) -> None:
+        self._clock = clock
+        self._limit = limit
+        self._directory = TemporaryDirectory(prefix="notices-")
+        self._copies: dict[str, tuple[ContentHandle, float]] = {}  # oldest first
+
+    def close(self) -> None:
+        self._directory.cleanup()
+
+    async def add(self, attachment_id: str, stream: ByteStream) -> ContentHandle:
+        path = Path(self._directory.name) / secrets.token_hex(8)
+        try:
+            sha256, size = await _receive(stream, path, self._make_room)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        self._remove(attachment_id)
+        copy = ContentHandle(path, sha256, size)
+        self._copies[attachment_id] = (copy, self._clock.monotonic() + _SPOOL_SECONDS)
+        return copy
+
+    def get(self, attachment_id: str) -> ContentHandle | None:
+        self._remove_expired()
+        found = self._copies.get(attachment_id)
+        return found and found[0]
+
+    def _make_room(self, size: int, _: int) -> None:
+        if size > self._limit:
+            raise AttachmentTooLarge("the file is larger than the space for temporary copies")
+        self._remove_expired()
+        while sum(copy.size for copy, _ in self._copies.values()) + size > self._limit:
+            self._remove(next(iter(self._copies)))
+
+    def _remove_expired(self) -> None:
+        now = self._clock.monotonic()
+        for attachment_id in [key for key, (_, end) in self._copies.items() if end <= now]:
+            self._remove(attachment_id)
+
+    def _remove(self, attachment_id: str) -> None:
+        if found := self._copies.pop(attachment_id, None):
+            found[0].path.unlink(missing_ok=True)
+
+
+async def _receive(
+    stream: ByteStream, path: Path, check: Callable[[int, int], None]
+) -> tuple[str, int]:
+    """Write a download to the disk and give its hash and size.
+
+    `check` gets the size so far and the part of it that is still to be written. It raises if the
+    file must not be kept.
+    """
+    if stream.size:
+        check(stream.size, stream.size)
+    digest, size = hashlib.sha256(), 0
+    with _create(path) as file:
+        async for chunk in stream.chunks():
+            size += len(chunk)
+            check(size, len(chunk))
+            file.write(chunk)
+            digest.update(chunk)
+        file.flush()
+        os.fsync(file.fileno())
+    return digest.hexdigest(), size
+
+
+def _size(draft: VersionDraft) -> int:
+    """About how much a version adds to the database."""
+    texts = (draft.body_html, draft.content.body_text, draft.content.title)
+    return sum(len(text.encode()) for text in texts) + 1000 * (1 + len(draft.content.attachments))
 
 
 def _create(path: Path) -> BinaryIO:

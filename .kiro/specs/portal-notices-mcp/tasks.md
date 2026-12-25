@@ -138,7 +138,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 3.3, 3.4_
   - _Boundary: Archive_
   - _Requirements: 5.1, 5.2, 5.3, 6.2, 6.3, 6.5, 6.6_
-- [ ] 3.6 Apply the capacity and file size limits and keep temporary copies
+- [x] 3.6 Apply the capacity and file size limits and keep temporary copies
   - Stop archiving at the capacity limit or when disk space runs short, keep existing content, and report usage and limit
   - Skip files above the maximum size, with 0 as unlimited, and record why each attachment is not archived
   - Keep attachments that are not archived in a bounded temporary store for a limited time

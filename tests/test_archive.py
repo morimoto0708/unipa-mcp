@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import hashlib
 import sqlite3
 import stat
@@ -14,6 +15,9 @@ from notices_mcp.archive import (
     LAST_COMPLETE_LIST,
     Archive,
     ArchiveError,
+    ContentHandle,
+    Limits,
+    StoredBlob,
     VersionDraft,
     new_attachment_id,
 )
@@ -21,6 +25,7 @@ from notices_mcp.matching import list_key, match
 from notices_mcp.models import (
     Ambiguous,
     AttachmentStatus,
+    AttachmentTooLarge,
     CatalogRecord,
     Certain,
     Change,
@@ -204,6 +209,7 @@ class Stream:
 
 def store(archive: Archive, content: bytes, name: str = "a.pdf") -> StoredAttachment:
     blob = asyncio.run(archive.store_blob(Stream((content[:1], content[1:]))))
+    assert isinstance(blob, StoredBlob)
     return StoredAttachment(
         id=new_attachment_id(),
         file_name=name,
@@ -361,6 +367,166 @@ def test_nothing_is_found_under_unknown_identifiers(archive: Archive, notice: st
     assert archive.open_content("a-unknown") is None
 
 
+# --- Limits --------------------------------------------------------------------------------
+
+DATABASE = 200_000  # more than an almost empty database needs
+
+
+class Disk:
+    def __init__(self) -> None:
+        self.free = 10**12
+
+    def __call__(self) -> int:
+        return self.free
+
+
+def limited(tmp_path: Path, clock: FakeClock, disk: Disk | None = None, **limits: int) -> Archive:
+    return Archive(tmp_path, clock, Limits(**limits), free_space=disk or Disk())
+
+
+def put(archive: Archive, content: bytes, size: int | None = None) -> StoredBlob | AttachmentStatus:
+    return asyncio.run(archive.store_blob(Stream((content,), size=size)))
+
+
+def test_at_the_limit_nothing_more_is_kept_and_everything_kept_is_readable(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    with limited(tmp_path, clock, archive_bytes=DATABASE + 1000) as archive:
+        [known, other] = check(archive, clock, entry("a"), entry("b"))
+        assert known and other
+        kept = draft(clock, store(archive, b"x" * 500))
+        archive.save_version(known.id, kept)
+        assert archive.capacity().stopped is False
+        assert put(archive, b"y" * DATABASE) is AttachmentStatus.CAPACITY
+        status = archive.capacity()
+        assert status.stopped
+        assert status.limit_bytes == DATABASE + 1000
+        assert 500 < status.usage_bytes < DATABASE
+
+        assert put(archive, b"z") is AttachmentStatus.CAPACITY  # it stays stopped for small ones
+        updated = archive.save_version(known.id, draft(clock, body="new"))
+        assert (updated.change, updated.version) == (Change.UPDATED, None)
+        first = archive.save_version(other.id, draft(clock))
+        assert (first.change, first.version) == (Change.FIRST_FETCH, None)
+        partial = archive.save_version(other.id, draft(clock, complete=False))
+        assert (partial.change, partial.version) == (None, None)
+        same = archive.save_version(known.id, draft(clock, missing()))
+        assert same.change is Change.UNCHANGED
+        assert same.version
+        assert same.version.confirmed_at == clock.now()
+        assert read(archive, kept.content.attachments[0]) == b"x" * 500
+
+        archive.set("login_stop", "1")  # the shared state is still written
+        check(archive, clock, entry("a"), entry("c"))
+        assert len(archive.records()) == 3
+    assert not list((tmp_path / "staging").iterdir())
+    with limited(tmp_path, clock, archive_bytes=DATABASE * 3) as archive:
+        assert archive.capacity().stopped is False
+        assert isinstance(put(archive, b"y" * DATABASE), StoredBlob)
+
+
+def test_a_full_archive_is_stopped_from_the_start(tmp_path: Path, clock: FakeClock) -> None:
+    with limited(tmp_path, clock, archive_bytes=DATABASE) as archive:
+        store(archive, b"x" * 50_000)
+    with limited(tmp_path, clock, archive_bytes=50_000) as archive:
+        assert archive.capacity().stopped
+
+
+def test_a_large_text_counts_toward_the_limit(tmp_path: Path, clock: FakeClock) -> None:
+    with limited(tmp_path, clock, archive_bytes=DATABASE) as archive:
+        [known] = check(archive, clock, entry())
+        assert known
+        assert archive.save_version(known.id, draft(clock, body="あ" * DATABASE)).version is None
+        assert archive.capacity().stopped
+
+
+def test_archiving_goes_on_once_the_disk_has_space_again(tmp_path: Path, clock: FakeClock) -> None:
+    disk = Disk()
+    with limited(tmp_path, clock, disk) as archive:
+        disk.free = 50_000_000 + 100
+        assert archive.capacity().stopped is False
+        assert put(archive, b"x" * 101) is AttachmentStatus.CAPACITY
+        assert archive.capacity().stopped
+        assert put(archive, b"x") is AttachmentStatus.CAPACITY
+        disk.free += 1
+        assert archive.capacity().stopped is False
+        assert isinstance(put(archive, b"x" * 101), StoredBlob)
+        disk.free = 49_999_999
+        assert archive.capacity().stopped
+
+
+def test_a_disk_without_space_stops_archiving_instead_of_failing(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(_: int) -> None:
+        raise OSError(errno.ENOSPC, "marker")
+
+    with limited(tmp_path, clock) as archive:
+        monkeypatch.setattr("os.fsync", full)
+        assert put(archive, b"x") is AttachmentStatus.CAPACITY
+        assert archive.capacity().stopped
+
+
+def test_a_file_above_the_size_limit_is_skipped_without_stopping(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    with limited(tmp_path, clock, file_bytes=3) as archive:
+        assert put(archive, b"four") is AttachmentStatus.TOO_LARGE
+        assert put(archive, b"", size=4) is AttachmentStatus.TOO_LARGE
+        assert isinstance(put(archive, b"thr"), StoredBlob)
+        assert archive.capacity().stopped is False
+    with limited(tmp_path, clock) as archive:  # 0 means unlimited
+        assert isinstance(put(archive, b"x" * 1_000_000), StoredBlob)
+
+
+# --- Temporary copies ----------------------------------------------------------------------
+
+
+def spool(archive: Archive, name: str, content: bytes) -> ContentHandle:
+    return asyncio.run(archive.spool(name, Stream((content[:2], content[2:]))))
+
+
+def test_a_temporary_copy_is_served_for_half_an_hour(archive: Archive, clock: FakeClock) -> None:
+    copy = spool(archive, "a-1", b"content")
+    assert (copy.read(0, 9), copy.size) == (b"content", 7)
+    assert copy.sha256 == hashlib.sha256(b"content").hexdigest()
+    assert stat.S_IMODE(copy.path.stat().st_mode) == 0o600
+    clock.elapsed += 1799
+    assert archive.open_content("a-1") == copy
+    clock.elapsed += 1
+    assert archive.open_content("a-1") is None
+    assert not copy.path.exists()
+
+
+def test_the_oldest_temporary_copies_make_room_for_new_ones(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    with limited(tmp_path, clock, spool_bytes=10) as archive:
+        first, second = spool(archive, "a-1", b"1234"), spool(archive, "a-2", b"1234")
+        spool(archive, "a-3", b"12345")
+        assert archive.open_content("a-1") is None
+        assert not first.path.exists()
+        assert archive.open_content("a-2") == second
+        spool(archive, "a-2", b"123")  # a newer copy of the same attachment
+        assert not second.path.exists()
+        with pytest.raises(AttachmentTooLarge):
+            spool(archive, "a-4", b"12345678901")
+        with pytest.raises(ConnectionError):
+            asyncio.run(archive.spool("a-5", Stream((b"1",), breaks_off=True)))
+        assert archive.open_content("a-5") is None
+        directory = first.path.parent
+    assert not directory.exists()
+
+
+def test_an_archived_file_is_preferred_to_a_temporary_copy(
+    archive: Archive, clock: FakeClock, notice: str
+) -> None:
+    file = store(archive, b"kept")
+    archive.save_version(notice, draft(clock, file))
+    spool(archive, file.id, b"other")
+    assert read(archive, file) == b"kept"
+
+
 # --- Files ---------------------------------------------------------------------------------
 
 
@@ -371,8 +537,17 @@ def test_only_the_owner_can_read_the_archive(tmp_path: Path, clock: FakeClock) -
     (directory / "staging" / "left over").write_text("x")
     with Archive(directory, clock) as archive:
         check(archive, clock, entry())
+        sha256 = store(archive, b"x").sha256
+        assert sha256
         paths = [directory, *directory.rglob("*")]
-        assert {path.name for path in paths} == {"data", "archive.db", "blobs", "staging"}
+        assert {path.name for path in paths} == {
+            "data",
+            "archive.db",
+            "blobs",
+            sha256[:2],
+            sha256,
+            "staging",
+        }
         for path in paths:
             mode = stat.S_IMODE(path.stat().st_mode)
             assert mode == (0o700 if path.is_dir() else 0o600)
