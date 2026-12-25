@@ -337,3 +337,27 @@ class AttachmentTooLarge(NoticesError):
     """A file that is not archived does not fit into the space for temporary copies either."""
 
     code = ErrorCode.ATTACHMENT_TOO_LARGE_TO_RELAY
+
+
+class IdentityMismatch(NoticesError):
+    """The portal opened another notice, of which `affected` are the listed ones it could be."""
+
+    code = ErrorCode.IDENTITY_MISMATCH
+
+    def __init__(self, affected: tuple[ListEntry, ...]) -> None:
+        super().__init__(
+            "the portal opened another notice than the requested one; it may be marked as read"
+        )
+        self.affected = affected
+
+
+class IdentityUnconfirmed(NoticesError):
+    code = ErrorCode.IDENTITY_UNCONFIRMED
+
+
+class UnreadProtected(NoticesError):
+    code = ErrorCode.UNREAD_PROTECTED
+
+
+class UnreadNotRestored(NoticesError):
+    code = ErrorCode.UNREAD_NOT_RESTORED

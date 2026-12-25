@@ -73,6 +73,7 @@ class FakePortal:
         self.partial_redirect = ""
         self.opening_marks_as_read = True
         self.unread_toggle_works = True
+        self.show_all_works = True
         self.page_type = "text/html"  # the real portal sometimes labels a page text/xml
         self.sessions_never_work = False
         self.unknown_page_after_login = False
@@ -165,7 +166,7 @@ class FakePortal:
                 notice.flagged = f"funcForm:flag:{number}_input" in fields
             if not partial:  # recorded: the portal redraws the page, but shows no more entries
                 return self._portal_page(session, self._notice_list(session))
-            session.all_shown = session.all_tab_opened
+            session.all_shown = session.all_tab_opened and self.show_all_works
             return self._partial(session)
         if partial:
             return self._script_request(session, fields)

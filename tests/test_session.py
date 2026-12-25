@@ -1,24 +1,17 @@
-import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 
 import httpx2
 import pytest
 from fake_portal import (
     BASE_URL,
-    PASSWORD,
     REMINDER_BUTTON,
-    USER_ID,
     FakeNotice,
     FakePortal,
 )
-from pydantic import SecretStr
-from support import FakeClock, MemoryStateStore
+from support import Bench, run
 
 from notices_mcp.models import (
-    CallContext,
     CredentialsRejected,
-    Deadline,
     DeadlineReached,
     HourlyLimitReached,
     NoticesError,
@@ -27,7 +20,6 @@ from notices_mcp.models import (
     SessionExpired,
     SessionFailed,
 )
-from notices_mcp.pacer import Pacer
 from notices_mcp.pages import (
     ALL_TAB,
     ListTab,
@@ -37,50 +29,9 @@ from notices_mcp.pages import (
     open_all_tab,
     show_all,
 )
-from notices_mcp.session import TOP_PAGE, DownloadRequest, PortalPage, PortalSession
+from notices_mcp.session import TOP_PAGE, DownloadRequest, PortalPage
 
 NOTICES = PortalPage(menu_label="掲示板")
-
-
-class Bench:
-    """A session in front of the fake portal, with a clock that never really waits."""
-
-    def __init__(
-        self,
-        portal: FakePortal | None = None,
-        store: MemoryStateStore | None = None,
-        clock: FakeClock | None = None,
-        password: str = PASSWORD,
-        per_hour: int = 200,
-    ) -> None:
-        self.portal = portal or FakePortal(
-            [FakeNotice("marker-title", attachments={"a": b"x" * 9})]
-        )
-        self.store = store or MemoryStateStore()
-        self.clock = clock or FakeClock()
-        self.pacer = Pacer(
-            self.store, self.clock, call_interval=10, request_interval=1, requests_per_hour=per_hour
-        )
-        self.session = PortalSession(
-            base_url=BASE_URL,
-            user_id=SecretStr(USER_ID),
-            password=SecretStr(password),
-            pacer=self.pacer,
-            store=self.store,
-            clock=self.clock,
-            transport=self.portal.transport(),
-        )
-
-    def call(self, seconds: float = 60) -> CallContext:
-        return CallContext(Deadline.after(seconds, self.clock))
-
-
-def run(bench: Bench, scenario: Callable[[Bench], Awaitable[None]]) -> None:
-    async def main() -> None:
-        async with bench.session:
-            await scenario(bench)
-
-    asyncio.run(main())
 
 
 def test_the_first_call_logs_in_and_later_calls_reuse_the_session() -> None:

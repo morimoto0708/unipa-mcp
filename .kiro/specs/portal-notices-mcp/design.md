@@ -165,8 +165,6 @@ The pages after login have never been seen. This gate runs **before** `pages`, `
 | G9 | What do the expired-session, maintenance, and rejected-login pages look like? | Fix the rules in `pages.classify` | Keep the conservative rules below |
 | G10 | Can Duet read a `blob` result, and up to what size? Use a dummy PDF, without the portal | Set `MAX_BINARY_BYTES` | Report to the Student |
 
-`UnreadMode` is `UNAVAILABLE` in code until G2 or G3 passes, so an unverified build cannot mark notices as read.
-
 Result: G2 failed and G3 passed on the real portal, also for a notice that was marked as read by opening it (`research.md`, seventh run). The unread mode is therefore `UnreadMode.RESTORE`.
 
 The detail is an update of the dialog `bsd00702:dialogPanel` with its own form. Its buttons for the previous and the next notice are never sent. The button 添付資料を確認 is there only if the notice has attachments (seen by the Student in the browser); then one more request lists them, otherwise none is sent. Each file then takes two: one that makes the portal prepare it (`prepare_fields`) and one that receives it (`download_fields`, read again from the answer to the first).
@@ -205,7 +203,7 @@ Key decisions:
 - **Restore journal.** An entry is written before opening an unread notice and removed after the state is confirmed. Leftover entries are handled at startup, which covers a crash because the container restarts by itself, and first in every later portal call. This is the only portal access that no tool call asked for, and it obeys the same limits.
 - **One confirmation.** The list is fetched once more after all restorations to confirm them. A notice that is not unread again is reported as `unread_not_restored`.
 - **Reserve.** Before each opening or download, `NoticeService` checks that enough of the hourly limit and of the time remains for restoration and confirmation. If not, it starts nothing new.
-- With `NON_MARKING`, the journal, restoration, and confirmation steps do not run. With `UNAVAILABLE`, unread notices are not opened.
+- With `UNAVAILABLE`, unread notices are not opened.
 - `get_attachment` for an attachment that is not archived uses this same flow, because it has to open the notice.
 
 ### Session and login
@@ -402,7 +400,7 @@ class PortalSession:
 
 ```python
 class UnreadMode(Enum):
-    NON_MARKING = "non_marking"; RESTORE = "restore"; UNAVAILABLE = "unavailable"
+    RESTORE = "restore"; UNAVAILABLE = "unavailable"   # G2 ruled out opening without marking
 
 class NoticeBoard:
     unread_mode: UnreadMode
@@ -414,6 +412,10 @@ class NoticeBoard:
 ```
 - `PortalList.complete` is true only if every tab and page was read and the entry count equals the displayed total. Without a displayed total the list counts as incomplete. `fetch_list` opens the list, opens the tab 全表示 and sends its button すべて表示する with `update` if it is there, and compares with 全N件.
 - Every request that sends `funcForm` from the list carries `pages.browser_fields`. The checkboxes of the list hold the read state of each notice, and in a form a missing one means switched off.
+- `open`, `download`, and `restore_unread` work with the entries of the latest `fetch_list`. If the page is newer, an entry is found again by its list key and its place among entries with the same key; if their number has changed, it is `identity_unconfirmed`.
+- `restore_unread` fetches a fresh list first if a notice was opened since the last one, because the toggle is proven only from there. One fresh list serves all restorations of a call. The answer to the toggle shows the new state; without it the call raises `UnreadNotRestored`.
+- If the detail has another title, `open` raises `IdentityMismatch` with the listed notices it may have opened instead, so that `NoticeService` can restore them too.
+- For a leftover journal entry, `NoticeService` passes the entry with `unread=True`, since the journal proves the earlier state.
 - Allowed portal writes are login and `restore_unread`. `NoticeBoard` has no other state-changing operation, and `restore_unread` is refused for a notice that was read before the call.
 
 ### Domain and Data

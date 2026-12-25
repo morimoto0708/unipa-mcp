@@ -152,7 +152,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 2.9_
   - _Boundary: Fake portal_
   - _Requirements: 2.2, 7.1_
-- [ ] 3.8 Provide the notice operations on the portal
+- [x] 3.8 Provide the notice operations on the portal
   - Fetch the full list across tabs and pages and state whether it is complete; open a notice; download an attachment as a stream; restore the unread state by the method chosen in the gate
   - Refuse to restore a notice that was read before the call, and offer no other operation that changes the portal
   - Done when each operation works against the fake portal, and the recorded requests contain no other change
@@ -266,7 +266,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Requirements: 4.2, 4.5, 5.4_
 - [ ] 6.5 Check with the real client and the real portal
   - With the dummy archive, find out whether Claude Duet reads binary attachments and up to what size, and adjust the default limit (gate G10)
-  - Against the real portal, read one unread notice and confirm in the browser that it is still unread, then check the request count
+  - Against the real portal, read one unread notice, then several in one call, and confirm in the browser that all are still unread, then check the request count
   - Needs the deployed server with HTTPS; the Student does this and reports only the outcome
   - Done when the outcomes are recorded in `research.md`
   - _Blocked: Student action_
@@ -290,5 +290,7 @@ The name and address of the university stay in git-ignored files. They must not 
 - The portal announces no file sizes in its headers; count bytes while receiving, and use `displayed_size` before that.
 - Opening `Archive` empties `staging/`, so only one process may open it; `clear-login-stop` (5.4) must not run it beside a running server without care for that.
 - After fetching an ambiguous notice, call `Archive.settle`; `alone` is false while another entry of the list has the same key.
+- `NoticeBoard.open` marks an unread notice as read even if it raises; always call `restore_unread` afterwards, and for `IdentityMismatch` also for its `affected` entries.
+- The test helpers `Bench` and `run` are in `tests/support.py`.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.
