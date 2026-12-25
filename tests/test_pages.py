@@ -1,5 +1,5 @@
 import pytest
-from fake_portal import REMINDER_BUTTON, survey_reminder
+from fake_portal import REMINDER_BUTTON, TRANSITION, survey_reminder, transition_script
 
 from notices_mcp.models import PageStructureError
 from notices_mcp.pages import (
@@ -9,6 +9,7 @@ from notices_mcp.pages import (
     login_form,
     menu_id,
     reminder_confirmation,
+    requested_transition,
 )
 
 TOKENS = """
@@ -144,6 +145,22 @@ def test_a_survey_reminder_is_confirmed_like_its_button_does() -> None:
 )
 def test_no_other_page_is_confirmed(html: str) -> None:
     assert reminder_confirmation(html) is None
+
+
+def test_a_transition_is_followed_only_if_the_page_calls_it() -> None:
+    assert requested_transition(PORTAL + transition_script(called=True)) == {
+        "javax.faces.source": TRANSITION,
+        "javax.faces.partial.execute": TRANSITION,
+        TRANSITION: TRANSITION,
+    }
+    assert requested_transition(PORTAL + transition_script(called=False)) is None
+    assert requested_transition(PORTAL + "<p>autoTransition();</p>") is None
+
+
+def test_a_transition_outside_the_header_form_is_an_unexpected_structure() -> None:
+    script = transition_script(called=True).replace("headerForm:", "funcForm:")
+    with pytest.raises(PageStructureError):
+        requested_transition(PORTAL + script)
 
 
 def test_a_login_form_without_its_input_fields_is_an_unexpected_structure() -> None:

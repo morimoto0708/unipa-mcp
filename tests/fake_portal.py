@@ -22,6 +22,7 @@ _NOTICES_PATH = "/uprx/up/notices.xhtml"
 _NOTICES_MENU_ID = "2_0_1"
 _REMINDER_PATH = "/uprx/up/reminder.xhtml"
 REMINDER_BUTTON = "funcForm:j_idt167"
+TRANSITION = "headerForm:j_idt109"
 
 
 @dataclass
@@ -47,6 +48,7 @@ class _Session:
     token: int
     path: str = _TOP_PATH
     reminders: int = 0
+    confirmed: bool = False
 
 
 class FakePortal:
@@ -113,9 +115,14 @@ class FakePortal:
 
     def _act(self, session: _Session, fields: Mapping[str, str]) -> httpx2.Response:
         if session.path == _REMINDER_PATH:
-            confirmed = {"funcForm", "javax.faces.source", REMINDER_BUTTON} <= fields.keys()
-            session.reminders -= confirmed
-            return self._top_page(session)  # everything else leads back to the reminder
+            if session.confirmed and {"headerForm", TRANSITION} <= fields.keys():
+                session.reminders -= 1
+                session.confirmed = False
+                return self._top_page(session)
+            # Everything else shows the reminder again. After the button it carries a script that
+            # sends the next request, as the portal expects the browser to move on by itself.
+            session.confirmed = {"funcForm", REMINDER_BUTTON} <= fields.keys()
+            return self._top_page(session)
         if fields.get("menuForm:mainMenu_menuid") == _NOTICES_MENU_ID:
             session.path = _NOTICES_PATH
             return self._portal_page(session, self._notice_list())
@@ -150,7 +157,8 @@ class FakePortal:
     def _top_page(self, session: _Session) -> httpx2.Response:
         if session.reminders:
             session.path = _REMINDER_PATH
-            return self._portal_page(session, survey_reminder(self.reminder_extra), menu=False)
+            content = survey_reminder(self.reminder_extra) + transition_script(session.confirmed)
+            return self._portal_page(session, content, menu=False)
         session.path = _TOP_PATH
         return self._portal_page(session, "<div id='portalCont'>marker-top</div>")
 
@@ -231,6 +239,14 @@ def survey_reminder(extra: str = "") -> str:
 <button type="submit" id="{REMINDER_BUTTON}" name="{REMINDER_BUTTON}"
  onclick="PrimeFaces.ab({{s:&quot;{REMINDER_BUTTON}&quot;}});return false;"
 ><span class="ui-button-text">確定</span></button>{extra}"""
+
+
+def transition_script(called: bool) -> str:
+    """Every page defines the transition; only some pages call it."""
+    call = "autoTransition();" if called else ""
+    return f"""<script>autoTransition = function() {{PrimeFaces.ab({{s:"{TRANSITION}",
+f:"headerForm",p:"{TRANSITION}",u:"@all",d:2000,pa:arguments[0]}});}}</script>
+<script>$(function(){{{call}$(function() {{other();}});}});</script>"""
 
 
 def _page(content: str) -> httpx2.Response:

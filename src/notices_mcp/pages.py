@@ -24,6 +24,10 @@ _TOKEN_FIELDS = (
     "rx-loginType",
     "javax.faces.ViewState",
 )
+_TRANSITION_CALL = re.compile(r"\bautoTransition\(\s*\)\s*;")
+_TRANSITION_SOURCE = re.compile(
+    r'\bautoTransition\s*=\s*function\s*\(\)\s*\{\s*PrimeFaces\.ab\(\{s:"(headerForm:[\w:-]+)"'
+)
 _MENU_ID = re.compile(r"'menuForm:mainMenu_menuid'\s*:\s*'([^']+)'")
 
 
@@ -116,10 +120,27 @@ def reminder_confirmation(html: str) -> dict[str, str] | None:
         return None
     if button.get("onclick") != f'PrimeFaces.ab({{s:"{name}"}});return false;':
         return None
+    return _trigger(name, execute="@all")
+
+
+def requested_transition(html: str) -> dict[str, str] | None:
+    """The fields for the header form if the page's script moves on to another page by itself."""
+    # get_text() is empty for scripts parsed by html5lib
+    scripts = [script.string or "" for script in _parse(html).select("script")]
+    if not any(_TRANSITION_CALL.search(script) for script in scripts):
+        return None
+    for script in scripts:
+        if source := _TRANSITION_SOURCE.search(script):
+            return _trigger(source[1], execute=source[1])
+    raise PageStructureError("automatic transition")
+
+
+def _trigger(source: str, *, execute: str) -> dict[str, str]:
+    """What PrimeFaces sends for a component, without asking for a partial page."""
     return {
-        "javax.faces.source": name,
-        "javax.faces.partial.execute": "@all",
-        name: name,
+        "javax.faces.source": source,
+        "javax.faces.partial.execute": execute,
+        source: source,
     }
 
 

@@ -268,4 +268,5 @@ The name and address of the university stay in git-ignored files. They must not 
 - `CallContext` is the only mutable shared type; it remembers the single allowed re-login of a call.
 - `PortalSession.submit` and `download` raise `SessionExpired` on the first expiry of a call and `SessionFailed` on the second; the caller starts again from `open_page`.
 - The probe keeps the hourly limit and a login stop in `probe-output/state.json`, apart from the server's archive. Do not read `probe-output/` except the report that the Student shares, unless the Student allows it for that run.
+- The portal may answer an action with the same page and a script call `autoTransition();`; the next page then needs one more request, see `requested_transition`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

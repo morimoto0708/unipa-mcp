@@ -36,6 +36,7 @@ from notices_mcp.pages import (
     login_form,
     menu_id,
     reminder_confirmation,
+    requested_transition,
 )
 
 _MAX_REDIRECTS = 5
@@ -246,6 +247,10 @@ class PortalSession:
                 return html
             self.survey_reminder_seen = True
             html = await self.submit("funcForm", confirmation, call)
+            # The portal answers with the same page and a script that opens the next one.
+            transition = requested_transition(html)
+            if transition is not None:
+                html = await self.submit("headerForm", transition, call)
         if reminder_confirmation(html) is not None:
             raise PortalUnavailable("the portal keeps showing its reminder of surveys")
         return html

@@ -49,7 +49,15 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - Posting to the top page, as `get-unipa` does, returned the same reminder. The page has no logo button.
   - The reminder's form holds only hidden token fields and the button 確定. All forms on the page carry the same tokens.
   - `get-unipa` opens a link with the same `PrimeFaces.ab` script by an ordinary form post with `javax.faces.source` and `javax.faces.partial.execute`, and gets a full page.
-- **Implications**: The reminder has to be confirmed. The Student approved this as an exception to 7.5, limited to this page. Whether the portal records the confirmation, and whether the ordinary form post is accepted here, is shown by the next run. G1 is open, and G4 to G7 are not yet answered.
+- **Implications**: The reminder has to be confirmed. The Student approved this as an exception to 7.5, limited to this page. Whether the portal records the confirmation is unknown. G1 is open, and G4 to G7 are not yet answered.
+
+### Second run on the real portal
+- **Context**: Same day, after 確定 was implemented. The Student allowed the raw output of this run to be read.
+- **Findings**:
+  - The ordinary form post of 確定 is accepted. The answer is the same page, but its last script calls `autoTransition()`, which no other page of the run does.
+  - Every page defines `autoTransition` as a `PrimeFaces.ab` request of a component in `headerForm`. The component's ID is generated, so it has to be read from the page.
+  - Redrawn pages repeat the token fields; all copies on one page have the same value.
+- **Implications**: A page can ask the browser to move on by script. The session follows this after the reminder. If another action returns its own page unchanged, look for `autoTransition()` first.
 
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.

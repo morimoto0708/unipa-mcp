@@ -189,7 +189,7 @@ def _describe(parent: Tag, depth: int) -> Iterator[str]:
             )
             yield indent + _signature(child) + (f"[{attributes}]" if attributes else "")
             if child.name in ("script", "style"):
-                yield f"{indent}  <{len(child.get_text()):,} chars of code>"
+                yield f"{indent}  <{len(child.string or ''):,} chars of code>"
             else:
                 yield from _describe(child, depth + 1)
         if len(siblings) > len(shown):

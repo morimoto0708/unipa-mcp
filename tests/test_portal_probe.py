@@ -61,6 +61,12 @@ def test_short_groups_of_rows_are_shown_in_full() -> None:
     assert all(word in lines for word in ("件名", "差出人", "カテゴリ", "本文"))
 
 
+def test_the_length_of_scripts_is_shown() -> None:
+    lines = "\n".join(describe_page("<script>marker(1);</script>"))
+    assert "<10 chars of code>" in lines
+    assert "marker" not in lines
+
+
 def test_a_session_id_in_a_path_is_not_shown() -> None:
     lines = "\n".join(describe_page('<form action="/a/b.xhtml;jsessionid=marker?x=marker"></form>'))
     assert 'action="/a/b.xhtml"' in lines
