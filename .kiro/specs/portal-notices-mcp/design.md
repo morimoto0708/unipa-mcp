@@ -131,7 +131,7 @@ tests/
 tools/
 └── portal_probe.py    # Portal Verification Gate; run by the Student, not shipped in the image
 Dockerfile
-compose.yaml
+docker-compose.yml
 .env.example           # Non-secret settings, with a placeholder portal address
 .gitignore             # secrets/, .env, *.local.*, probe-output/, archive data
 .dockerignore          # Same exclusions for the image
