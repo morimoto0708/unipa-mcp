@@ -158,8 +158,8 @@ On the titles, the Student saw in the browser that the list shortens them with a
 
 ### Container with the invented notices, 2026-12-25
 - **Setup**: the Administrator followed the README section on an ARM64 Linux machine. No portal was reachable (`portal.invalid`), and all notices were invented.
-- **Container (6.3, not complete)**: the image was built and started, `/healthz` answered, and the token file was readable for the server. The port answered on `127.0.0.1` and refused the address of the machine on its network. Requests without a token, with a wrong token, or with something in the address got 401.
-- **Still open for 6.3**: the user inside the container, the state of the health check in Docker, and an archive that survives recreation.
+- **Container (6.3)**: the image was built and started, `/healthz` answered, and the token file was readable for the server. The port answered on `127.0.0.1` and refused the address of the machine on its network. Requests without a token, with a wrong token, or with something in the address got 401.
+- **Recreation (6.3)**: the server ran as user 10001, and Docker reported `healthy`. After `up --force-recreate`, the list, all notices, and the data of two attachments were the same as before.
 - **Claude Code 2.1.337 with Claude Sonnet 5.5**: `list_notices` gave 4 notices with the status `stale`, and `get_notices` returned all of them in one call. Text and PDF files of 10 KB, 500 KB, 2 MB, and 4.9 MB arrived as `blob`; the client saved each as a file, and the model read it there and quoted a code word. The Administrator compared the five words, and all were right.
 - **6 MB file**: refused with `attachment_too_large_to_relay` as intended. As the test prompt asked, the model then requested base64 and got the first part with a cursor; the other parts were not fetched.
 - **Base64 in Claude Code**: a part of 100,000 characters exceeds the client's limit for one result, so the client saves it to a file as well. Nothing is lost, and the text stays out of the context; no change.

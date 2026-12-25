@@ -260,11 +260,10 @@ The name and address of the university stay in git-ignored files. They must not 
   - Place unique markers in credentials, token, titles, bodies, and file names, and force failures in every layer
   - Done when no marker appears in any log, and no credential, session, or access token marker appears in any response
   - _Requirements: 1.2, 9.5_
-- [ ] 6.3 Verify the container on the Administrator's machine
+- [x] 6.3 Verify the container on the Administrator's machine
   - Check the build, the non-root user, readable secrets, the loopback address, the health check, and an archive that survives recreation of the container
   - Needs Docker rights that the development user does not have; record which architecture was tested
   - Done when the results are recorded in `research.md`
-  - _Blocked: Student action_
   - _Requirements: 5.2, 10.1, 10.5, 10.6, 10.7_
 - [x] 6.4 Prepare an archive with dummy notices for client checks
   - Create invented notices with PDF files of several sizes that can be served without any portal access
