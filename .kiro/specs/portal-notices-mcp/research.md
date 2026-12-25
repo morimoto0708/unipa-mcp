@@ -112,7 +112,16 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - The form has buttons that open the previous and the next notice, and a toggle for the flag. It has no toggle for the read state.
   - Attachments are not in the table. A button 添付資料を確認 at the bottom shows them.
 - **Implications**: `UnreadMode.RESTORE` is proven. Requests from the detail must never name the previous or next button, because each would open another notice; `show_files` finds its button by the label. Reading the names and sizes of attachments takes one more request per notice.
-- **Still open**: the list of files behind the button, probably in `pkx02201:dialogPanel`, and whether the button also appears on notices without attachments (G8); the answer to an expired session (G9).
+- **Still open**: whether the button also appears on notices without attachments, and the answer to an expired session (G9).
+
+### Eighth run on the real portal: the files of a notice
+- **Context**: Same day, probe step `attachment` on an unread notice with two files. The Student allowed the output of this run to be read; only structure, sizes, and counts were taken from it.
+- **Findings**:
+  - The button 添付資料を確認 updates `pkx02201:dialogPanel` with a form `pkx02201:ch`. It has one row (`div.tableDownloadRow`) per file with its name and a rounded size such as `57KB`.
+  - Each row has two buttons. The visible one sends a partial request, and its script then presses a hidden button, which posts the form in the ordinary way.
+  - The probe sent only the hidden button. The portal answered with an ordinary page and no file.
+  - Opening changed one of 89 entries, and after restoring all 89 were as before, although the download had failed.
+- **Implications**: A file takes two requests, first to prepare and then to receive. `pages.attachments` reads the fields for both, and the probe sends both. This order is taken from the script of the page; that it delivers the file is not confirmed yet (G8).
 
 ### Gate results
 | Gate | Result | Decision |

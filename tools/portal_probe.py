@@ -57,7 +57,9 @@ from notices_mcp.models import (
 from notices_mcp.pacer import Pacer, SystemClock
 from notices_mcp.pages import (
     ALL_TAB,
+    FILES_FORM,
     ListTab,
+    attachments,
     browser_fields,
     classify,
     is_partial,
@@ -102,9 +104,6 @@ _COMPONENT_ID = re.compile(r"[A-Za-z][\w-]*(:[\w-]+)+", re.ASCII)
 _PAGE_PATH = re.compile(r"/[\w./-]+", re.ASCII)
 _CODE = re.compile(r"""'[^']*'|"[^"]*"|[^'"]+|['"]""")
 _SESSION_COOKIE = re.compile(r"(JSESSIONID=)([^;]+)")
-_FILES = r"#pkx02201\:dialogPanel"
-_SUBMIT = re.compile(r"PrimeFaces\.addSubmitParam\('([^']+)',\s*\{(.*?)\}\)\.submit\('", re.DOTALL)
-_PARAMETER = re.compile(r"'([^']+)'\s*:\s*'([^']*)'")
 _SHORT = 24
 _FULL_GROUP = 12  # larger groups of similar elements are cut to their first rows
 _ROWS = 3
@@ -485,39 +484,27 @@ async def _receive_attachment(visit: _Visit, html: str) -> None:
         raise ProbeProblemError("the notice has no button for attachments")
     async with visit.call() as call:
         html = await visit.session.update(html, button, call)
-    offered = _downloads(html)
-    if not offered:
+    files = attachments(html)
+    if not files:
         raise ProbeProblemError("no attachment was recognized in the list of files")
-    question = "添付とみられる「{}」を受信します。"
-    accepted = (link for label, link in offered if visit.person.confirm(question.format(label)))
-    request = next(accepted, None)
-    if request is None:
+    question = "添付「{}」を受信します。"
+    accepted = (
+        n for n, f in enumerate(files) if visit.person.confirm(question.format(f.file_name))
+    )
+    chosen = next(accepted, None)
+    if chosen is None:
         raise ProbeProblemError("the attachment was declined")
     size = 0
-    async with visit.call() as call, visit.session.download(request, call) as stream:
-        async for chunk in stream.chunks():
-            size += len(chunk)
-        visit.summary.append(
-            f"file received: {size:,} bytes, announced size matches: "
-            f"{'not announced' if stream.size is None else _yes(stream.size == size)}"
-        )
-
-
-def _downloads(html: str) -> list[tuple[str, DownloadRequest]]:
-    """Links and buttons in the list of files that send a form instead of calling a script."""
-    offered: list[tuple[str, DownloadRequest]] = []
-    for link in parse(html).select(f"{_FILES} a, {_FILES} button[type=submit][name]"):
-        code = str(link.get("onclick") or "")
-        form = link.find_parent("form")
-        if found := _SUBMIT.search(code):
-            target, params = found[1], dict(_PARAMETER.findall(found[2]))
-        elif link.name == "button" and form and "PrimeFaces.ab(" not in code:
-            target, params = str(form.get("id")), {str(link["name"]): ""}
-        else:
-            continue
-        request = DownloadRequest(target, {**browser_fields(html, target), **params})
-        offered.append((link.get_text(" ", strip=True), request))
-    return offered
+    async with visit.call() as call:
+        html = await visit.session.update(html, files[chosen].prepare_fields, call)
+        request = DownloadRequest(FILES_FORM, attachments(html)[chosen].download_fields)
+        async with visit.session.download(request, call) as stream:
+            async for chunk in stream.chunks():
+                size += len(chunk)
+    visit.summary.append(
+        f"file received: {size:,} bytes, announced size matches: "
+        f"{'not announced' if stream.size is None else _yes(stream.size == size)}"
+    )
 
 
 async def _expired_step(visit: _Visit) -> None:

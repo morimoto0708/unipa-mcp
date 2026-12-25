@@ -110,6 +110,7 @@ class Period:
 class AttachmentLink:
     file_name: str
     displayed_size: str | None
+    prepare_fields: Mapping[str, str]  # sent first; without it the portal sends a page
     download_fields: Mapping[str, str]
 
 

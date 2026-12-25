@@ -354,8 +354,11 @@ def test_a_download_is_streamed_with_its_size() -> None:
     async def scenario(bench: Bench) -> None:
         call = bench.call()
         await bench.session.open_page(NOTICES, call)
-        await bench.session.submit("funcForm", {"funcForm:open:0": ""}, call)
-        request = DownloadRequest("pkx02201:ch", {"pkx02201:ch:file:0:0": ""})
+        html = await bench.session.submit("funcForm", {"funcForm:open:0": ""}, call)
+        row = "pkx02201:ch:appendList:0"
+        prepare = {"pkx02201:ch": "pkx02201:ch", "javax.faces.source": f"{row}:j_idt531"}
+        await bench.session.update(html, prepare, call)
+        request = DownloadRequest("pkx02201:ch", {f"{row}:j_idt532": ""})
         async with bench.session.download(request, call) as stream:
             assert stream.size == 9
             assert b"".join([chunk async for chunk in stream.chunks()]) == b"x" * 9

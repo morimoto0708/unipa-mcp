@@ -349,18 +349,16 @@ def test_a_declined_or_missing_attachment_is_not_fetched(tmp_path: Path) -> None
         result = run(portal, tmp_path / "out", step="attachment", visitor=visitor)
         assert "attachment" in (result.problem or "")
     assert _states(portal) == before
-    assert not [r for r in portal.requests if any(":file:" in name for name in r.fields)]
+    assert not [r for r in portal.requests if any(":appendList:" in name for name in r.fields)]
 
 
-def test_a_file_behind_a_plain_button_is_received_too(tmp_path: Path) -> None:
-    portal = FakePortal(_notices())
-    portal.files_as_buttons = True
-    visitor = Visitor("marker-unread", True, False, True)  # the first button is declined
+def test_another_file_can_be_chosen_instead_of_the_first(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a", attachments={"one.pdf": b"1", "two.pdf": b"22"})])
+    visitor = Visitor("a", True, False, True)
     result = run(portal, tmp_path / "out", step="attachment", visitor=visitor)
     assert result.problem is None
-    assert "閉じる" in visitor.questions[1]
-    assert "marker.pdf" in visitor.questions[2]
-    assert "file received: 1,400 bytes" in result.report.read_text()
+    assert "two.pdf" in visitor.questions[2]
+    assert "file received: 2 bytes" in result.report.read_text()
 
 
 def test_a_failure_after_opening_still_restores_the_unread_state(tmp_path: Path) -> None:
@@ -368,7 +366,7 @@ def test_a_failure_after_opening_still_restores_the_unread_state(tmp_path: Path)
     before = _states(portal)
 
     def fail(request: httpx2.Request) -> None:
-        if b"%3Afile%3A" in request.content:
+        if b"%3AappendList%3A" in request.content:
             portal.fail_next_with = httpx2.ConnectError("marker")
 
     portal.before_answer = fail

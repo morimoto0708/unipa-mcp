@@ -118,17 +118,13 @@ def test_opening_a_notice_marks_it_as_read_and_the_toggle_restores_it() -> None:
     browse(portal, scenario)
 
 
-def test_an_attachment_can_be_downloaded_from_an_open_notice() -> None:
+def test_a_file_that_was_not_prepared_is_answered_with_a_page() -> None:
     portal = FakePortal([FakeNotice("題名", attachments={"資料.pdf": b"%PDF-"})])
 
     async def scenario(browser: Browser) -> None:
         page = await open_notices(browser)
-        detail = await submit(browser, page, {"funcForm:open:0": "funcForm:open:0"})
-        state = form_state(detail)
-        response = await browser.post(
-            urljoin(BASE_URL, state.action),
-            data={**state.fields, "pkx02201:ch:file:0:0": "pkx02201:ch:file:0:0"},
-        )
-        assert response.content == b"%PDF-"
+        detail = await submit(browser, page, {"funcForm:open:0": ""})
+        answer = await submit(browser, detail, {"pkx02201:ch:appendList:0:j_idt532": ""})
+        assert classify(answer, after_login=False) is PageKind.PORTAL
 
     browse(portal, scenario)

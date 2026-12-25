@@ -59,6 +59,7 @@ class _Session:
     all_shown: bool = False
     all_tab_opened: bool = False
     opened: int = 0
+    prepared: str = ""
 
 
 class FakePortal:
@@ -69,7 +70,6 @@ class FakePortal:
         self.partial_redirect = ""
         self.opening_marks_as_read = True
         self.unread_toggle_works = True
-        self.files_as_buttons = False
         self.page_type = "text/html"  # the real portal sometimes labels a page text/xml
         self.sessions_never_work = False
         self.unknown_page_after_login = False
@@ -165,8 +165,12 @@ class FakePortal:
             if name.endswith("_input"):
                 continue
             match name.split(":"):
-                case ["pkx02201", "ch", "file", notice, position]:
-                    return self._file(int(notice), int(position))
+                case ["pkx02201", "ch", "appendList", position, "j_idt532"]:
+                    # recorded: without the request before it, the portal answers with a page
+                    if session.prepared == position:
+                        session.prepared = ""
+                        return self._file(session.opened, int(position))
+                    return self._portal_page(session, self._notice_list(session))
                 case ["funcForm", "open", notice]:
                     self.notices[int(notice)].unread = False
                     return self._portal_page(session, self._detail(int(notice)))
@@ -215,6 +219,9 @@ class FakePortal:
             case ["bsd00702", "ch", _] if SHOW_FILES in fields and "bsd00702:ch" in fields:
                 files = f'<div id="{_FILES_PANEL}">{self._files(session.opened)}</div>'
                 return self._partial(session, {_FILES_PANEL: files})
+            case ["pkx02201", "ch", "appendList", position, "j_idt531"] if _FILES_FORM in fields:
+                session.prepared = position
+                return self._partial(session, {})
             case _:
                 pass
         return self._partial(session)
@@ -234,7 +241,7 @@ class FakePortal:
                 f'<update id="{target}"><![CDATA[{content}]]></update>'
                 for target, content in {
                     "headerForm:j_id16": tokens,
-                    **(parts or {"funcForm": form}),
+                    **({"funcForm": form} if parts is None else parts),
                 }.items()
             )
             view_state = f"<![CDATA[view-{session.token}]]>"
@@ -325,22 +332,16 @@ class FakePortal:
 {_script_button(SHOW_FILES, "添付資料を確認") if notice.attachments else ""}</form>"""
 
     def _files(self, number: int) -> str:
-        """The files of a notice. This part is assumed; it is not recorded yet."""
-        files = "".join(
-            f"""<a id="{_FILES_FORM}:file:{number}:{position}" href="#"
- onclick="PrimeFaces.addSubmitParam('{_FILES_FORM}',{{'{_FILES_FORM}:file:{number}:{position}':
-'{_FILES_FORM}:file:{number}:{position}'}}).submit('{_FILES_FORM}');return false;"
->{escape(name)}</a> ({len(content)}B)<br>"""
+        """The files of a notice as recorded: a button that prepares each, and a hidden one."""
+        rows = "".join(
+            f"""<div class="tableDownloadRow"><div class="fileListCell downLoadCellFilNm">
+{escape(name)}<span class="capacityUnitMargin">(</span>{len(content)}B)</div>
+<div class="fileListCell alignRight">{prepare_button(position)}</div></div>"""
             for position, (name, content) in enumerate(self.notices[number].attachments.items())
         )
-        if self.files_as_buttons:
-            files = '<button type="submit" name="pkx02201:ch:close">閉じる</button>' + "".join(
-                f'<button type="submit" name="{_FILES_FORM}:file:{number}:{position}">'
-                f"{escape(name)}</button>"
-                for position, name in enumerate(self.notices[number].attachments)
-            )
         return f"""<form id="{_FILES_FORM}" method="post" action="{_NOTICES_PATH}">
-<input type="hidden" name="{_FILES_FORM}" value="{_FILES_FORM}">{files}</form>"""
+<input type="hidden" name="{_FILES_FORM}" value="{_FILES_FORM}">
+<div class="fileListArea"><div class="fileList">{rows}</div></div></form>"""
 
     def _file(self, notice: int, position: int) -> httpx2.Response:
         name, content = list(self.notices[notice].attachments.items())[position]
@@ -373,6 +374,19 @@ def transition_script(called: bool) -> str:
     return f"""<script>autoTransition = function() {{PrimeFaces.ab({{s:"{TRANSITION}",
 f:"headerForm",p:"{TRANSITION}",u:"@all",d:2000,pa:arguments[0]}});}}</script>
 <script>$(function(){{{call}$(function() {{other();}});}});</script>"""
+
+
+def prepare_button(position: int) -> str:
+    """The visible button asks the portal to prepare a file; then its script presses the other."""
+    row = f"{_FILES_FORM}:appendList:{position}"
+    return f"""<button type="submit" id="{row}:j_idt531" name="{row}:j_idt531"
+ onclick="PrimeFaces.ab({{s:&quot;{row}:j_idt531&quot;,onco:function(xhr,status,args){{
+if (!args.exceptionFlg) {{ PF('button_{position}').getJQ().click() }};}}}});return false;"
+><span class="ui-button-text">ui-button</span></button>
+<button type="submit" class="dispNone" id="{row}:j_idt532" name="{row}:j_idt532" onclick=""
+><span class="ui-button-text">非表示</span></button><script>
+PrimeFaces.cw("CommandButton","button_{position}",{{id:"{row}:j_idt532",widgetVar:"button_{position}"}});
+</script>"""
 
 
 def _script_button(name: str, label: str) -> str:

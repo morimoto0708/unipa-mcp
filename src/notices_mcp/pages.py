@@ -14,7 +14,7 @@ from html import unescape
 
 from bs4 import BeautifulSoup, Tag
 
-from notices_mcp.models import ListEntry, PageStructureError
+from notices_mcp.models import AttachmentLink, ListEntry, PageStructureError
 
 USER_ID_FIELD = "loginForm:userId"
 PASSWORD_FIELD = "loginForm:password"  # noqa: S105  the name of the field, not a password
@@ -22,6 +22,7 @@ PASSWORD_FIELD = "loginForm:password"  # noqa: S105  the name of the field, not 
 ALL_TAB = "全表示"
 
 _DETAIL_FORM = "bsd00702:ch"
+FILES_FORM = "pkx02201:ch"
 
 _TOKEN_FIELDS = (
     "rx-token",
@@ -39,6 +40,8 @@ _XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
 _UPDATE = re.compile(r'<update id="([^"]+)"><!\[CDATA\[(.*?)\]\]></update>', re.DOTALL)
 _EVAL = re.compile(r"<eval><!\[CDATA\[(.*?)\]\]></eval>", re.DOTALL)
 _REDIRECT = re.compile(r'<redirect url="([^"]+)"')
+_PRESSED_NEXT = re.compile(r"PF\('(\w+)'\)\.getJQ\(\)\.click\(\)")
+_BUTTON_NAME = re.compile(r'PrimeFaces\.cw\("CommandButton","(\w+)",\{id:"([^"]+)"')
 _DATE = re.compile(r"(\d{4})/(\d{2})/(\d{2})")
 _MENU_ID = re.compile(r"'menuForm:mainMenu_menuid'\s*:\s*'([^']+)'")
 
@@ -262,6 +265,39 @@ def show_files(html: str) -> dict[str, str] | None:
         if name.startswith(f"{_DETAIL_FORM}:") and button.get_text(strip=True) == "添付資料を確認":
             return {**fields, **_trigger(name, execute=name)}
     return None
+
+
+def attachments(html: str) -> tuple[AttachmentLink, ...]:
+    """The files of an open notice, after the request of `show_files`.
+
+    A file takes two requests. The visible button makes the portal prepare the file, and its
+    script then presses a hidden button, which receives it. The fields of both hold the tokens of
+    this page, so `download_fields` must be read again after the first request.
+    """
+    fields = browser_fields(html, FILES_FORM)
+    rows = _parse(html).find("form", id=FILES_FORM)
+    assert rows is not None  # noqa: S101  browser_fields has found it
+    return tuple(_attachment(row, fields) for row in rows.select("div.tableDownloadRow"))
+
+
+def _attachment(row: Tag, fields: Mapping[str, str]) -> AttachmentLink:
+    bracket = _require(row, "div.downLoadCellFilNm span.capacityUnitMargin")
+    name = "".join(part.get_text() for part in reversed(list(bracket.previous_siblings)))
+    size = "".join(part.get_text() for part in bracket.next_siblings)
+    scripts = "".join(script.string or "" for script in row.select("script"))
+    ids = dict(_BUTTON_NAME.findall(scripts))
+    buttons = {_attribute(button, "name"): button for button in row.select("button[name]")}
+    for visible, button in buttons.items():
+        pressed = _PRESSED_NEXT.search(str(button.get("onclick") or ""))
+        hidden = ids.get(pressed[1]) if pressed else None
+        if hidden in buttons:
+            return AttachmentLink(
+                file_name=name.strip(),
+                displayed_size=size.strip().removesuffix(")") or None,
+                prepare_fields={**fields, **_trigger(visible, execute="@all")},
+                download_fields={**fields, hidden: ""},
+            )
+    raise PageStructureError("buttons of a file")
 
 
 def is_partial(answer: str) -> bool:

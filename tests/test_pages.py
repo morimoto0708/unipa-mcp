@@ -5,6 +5,7 @@ from fake_portal import (
     REMINDER_BUTTON,
     SHOW_ALL,
     TRANSITION,
+    prepare_button,
     survey_reminder,
     transition_script,
 )
@@ -14,6 +15,7 @@ from notices_mcp.pages import (
     ListTab,
     PageKind,
     apply_partial,
+    attachments,
     browser_fields,
     classify,
     form_state,
@@ -365,6 +367,32 @@ def test_the_files_of_a_notice_are_shown_by_the_button_of_its_detail() -> None:
     assert show_files(detail.format(next_notice, "")) is None
     with pytest.raises(PageStructureError):
         show_files('<div id="bsd00702:dialogPanel"></div>')
+
+
+FILES = """<form id="pkx02201:ch"><input type="hidden" name="pkx02201:ch" value="pkx02201:ch">
+<div class="tableDownloadRow"><div class="downLoadCellFilNm">案内 (改訂).pdf
+<span class="capacityUnitMargin">(</span>57KB)</div><div>{}</div></div></form>"""
+
+
+def test_a_file_is_prepared_by_one_button_and_sent_by_the_hidden_one() -> None:
+    row = "pkx02201:ch:appendList:3"
+    [link] = attachments(FILES.format(prepare_button(3)))
+    assert (link.file_name, link.displayed_size) == ("案内 (改訂).pdf", "57KB")
+    assert link.prepare_fields == {
+        "pkx02201:ch": "pkx02201:ch",
+        "javax.faces.source": f"{row}:j_idt531",
+        "javax.faces.partial.execute": "@all",
+        f"{row}:j_idt531": f"{row}:j_idt531",
+    }
+    assert link.download_fields == {"pkx02201:ch": "pkx02201:ch", f"{row}:j_idt532": ""}
+
+
+def test_a_file_whose_buttons_do_not_belong_together_is_an_unexpected_structure() -> None:
+    for wrong in (prepare_button(3).replace("PF('button_3')", "PF('button_4')"), ""):
+        with pytest.raises(PageStructureError):
+            attachments(FILES.format(wrong))
+    with pytest.raises(PageStructureError):
+        attachments("<div></div>")
 
 
 def test_a_page_without_the_notice_tabs_is_an_unexpected_structure() -> None:
