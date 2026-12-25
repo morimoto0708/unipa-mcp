@@ -237,7 +237,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when the Compose configuration validates and the build definition contains no secret and no development file
   - _Boundary: Deployment_
   - _Requirements: 5.2, 10.1, 10.2, 10.4, 10.5, 10.6_
-- [ ] 5.6 Write the operating instructions required by the specification
+- [x] 5.6 Write the operating instructions required by the specification
   - Cover setup, secret file permissions, HTTPS exposure, connector registration, backup, a full archive, and rejected credentials
   - State that only one portal is supported and tested, without naming the university
   - Done when each of these topics has steps that match the actual settings and commands

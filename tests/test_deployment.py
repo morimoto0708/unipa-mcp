@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from notices_mcp.config import Settings
+from notices_mcp.models import AlertCode
 
 ROOT = Path(__file__).parents[1]
 DOCKER = shutil.which("docker")
@@ -92,3 +93,16 @@ def test_the_image_contains_only_what_it_needs() -> None:
     assert copied == allowed
     assert not re.search(r"password|token|secret|^ARG|^ADD", dockerfile, re.I | re.M)
     assert re.search(r"^USER 10001", dockerfile, re.M)
+
+
+def test_the_instructions_name_only_what_exists() -> None:
+    readme = (ROOT / "README.md").read_text()
+    example = (ROOT / ".env.example").read_text()
+    settings = set(re.findall(r"`([A-Z]+_[A-Z_]+)`", readme))
+    assert settings
+    assert settings <= set(re.findall(r"^#? ?([A-Z_]+)=", example, re.MULTILINE))
+    alerts = re.findall(r"^### Alert `(\w+)`", readme, re.MULTILINE)
+    assert sorted(alerts) == sorted(AlertCode)
+    assert "notices_mcp clear-login-stop" in readme
+    assert "notices-mcp_archive" in readme
+    assert compose()["volumes"]["archive"]["name"] == "notices-mcp_archive"
