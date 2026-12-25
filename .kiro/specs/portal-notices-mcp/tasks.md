@@ -57,7 +57,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when tests show exactly one login attempt after a rejection, also after a restart, and no stop caused by maintenance or an unknown page
   - _Boundary: PortalSession_
   - _Requirements: 1.8, 1.9, 1.10_
-- [ ] 2.6 Build the probe for login, top page, and notice list
+- [x] 2.6 Build the probe for login, top page, and notice list
   - Follow the reference procedure up to the notice list without opening a notice, through the real session and limits
   - Save raw pages only in the ignored output directory, and print a report in which all text and values are replaced by their length and character type
   - Done when a run against the fake portal produces a report that contains none of the marker texts placed in the pages
@@ -255,3 +255,10 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Requirements: 4.2, 4.5, 7.1, 8.3_
 
 ## Implementation Notes
+
+- `httpx2` joins `base_url` and an address that starts with a slash by appending; resolve addresses with `urljoin` instead.
+- When the portal sends a page where a file was expected, its tokens have moved on; `PortalSession` adopts them.
+- `CallContext` is the only mutable shared type; it remembers the single allowed re-login of a call.
+- `PortalSession.submit` and `download` raise `SessionExpired` on the first expiry of a call and `SessionFailed` on the second; the caller starts again from `open_page`.
+- The probe keeps the hourly limit and a login stop in `probe-output/state.json`, apart from the server's archive. Do not read `probe-output/` except the report that the Student shares.
+- Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

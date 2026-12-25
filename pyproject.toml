@@ -41,3 +41,4 @@ ignore = ["RUF001", "RUF002", "RUF003"] # Japanese text uses full-width characte
 typeCheckingMode = "strict"
 include = ["src", "tests", "tools"]
 pythonVersion = "3.14"
+extraPaths = ["src", "tests", "tools"]

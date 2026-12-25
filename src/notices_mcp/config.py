@@ -24,6 +24,18 @@ class SettingsError(Exception):
         super().__init__("invalid settings:\n" + "\n".join(f"- {problem}" for problem in problems))
 
 
+def check_portal_url(value: str) -> str:
+    """Return the address, or raise ValueError with the rule that it breaks."""
+    parts = urlsplit(value)
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError("must be an https address")
+    if parts.username is not None or parts.query or parts.fragment:
+        raise ValueError("must not contain credentials, a query, or a fragment")
+    if not parts.path.endswith("/"):
+        raise ValueError("must end with a slash")
+    return value
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
@@ -46,14 +58,7 @@ class Settings(BaseModel):
     @field_validator("portal_base_url")
     @classmethod
     def _check_portal_base_url(cls, value: str) -> str:
-        parts = urlsplit(value)
-        if parts.scheme != "https" or not parts.hostname:
-            raise ValueError("must be an https address")
-        if parts.username is not None or parts.query or parts.fragment:
-            raise ValueError("must not contain credentials, a query, or a fragment")
-        if not parts.path.endswith("/"):
-            raise ValueError("must end with a slash")
-        return value
+        return check_portal_url(value)
 
     @field_validator("archive_dir")
     @classmethod
