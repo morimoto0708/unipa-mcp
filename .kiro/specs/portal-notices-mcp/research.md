@@ -94,10 +94,19 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
 - **Findings**: The link of an entry sends a partial request for itself only (`p` is its own ID, no `u`). The list page contains the empty dialogs 掲示内容 (`bsd00702:dialogPanel`) and ファイル一覧 (`pkx02201:dialogPanel`). The toggle sends its own component on `change` and updates `funcForm:tabArea`.
 - **Implications**: Expected, not yet observed: the detail arrives as an update of the first dialog, and attachments may need the second one. The probe step `attachment` handles a direct form post only and is adjusted after the step `detail`.
 
+### Sixth run on the real portal: the unread toggle
+- **Context**: Same day, probe step `unread` on a notice that was already read. The Student allowed the output of this run to be read; titles were not copied anywhere.
+- **Findings**:
+  - A partial request for the toggle, with all fields of the form, marked the notice as unread, and a second one marked it as read again. A fresh list confirmed both.
+  - Exactly one of 89 entries changed each time, and at the end all entries had the state from before the run. The flags did not change.
+  - The answer to the toggle already contains the full list with the new state.
+- **Implications**: The method for `UnreadMode.RESTORE` works. Still open: whether opening marks a notice as read (G2), and restoring after opening.
+
 ### Gate results
 | Gate | Result | Decision |
 |------|--------|----------|
 | G1 | Login and list work over HTTP; detail open | Continue |
+| G3 | The toggle works over HTTP in both directions | `UnreadMode.RESTORE` is possible; confirm after opening a notice |
 | G4 | No permanent ID | Go to G5 |
 | G5 | Posting date is shown, category too | List key is title, posting date, and category; 2 of 89 entries stay ambiguous |
 | G6 | One tab holds all notices | Read 全表示 only |

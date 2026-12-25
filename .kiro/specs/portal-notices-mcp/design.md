@@ -167,7 +167,7 @@ The pages after login have never been seen. This gate runs **before** `pages`, `
 
 `UnreadMode` is `UNAVAILABLE` in code until G2 or G3 passes, so an unverified build cannot mark notices as read.
 
-Evidence so far: `get-unipa` models a per-notice unread checkbox that the user can change on the list, which makes G3 plausible but not proven.
+Evidence so far: the toggle on the list works over HTTP in both directions (`research.md`, sixth run). Whether it also restores a notice that was marked as read by opening it is checked with the probe step `detail`; `UnreadMode` changes only after that.
 
 ## System Flows
 
