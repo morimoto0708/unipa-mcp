@@ -21,6 +21,8 @@ PASSWORD_FIELD = "loginForm:password"  # noqa: S105  the name of the field, not 
 
 ALL_TAB = "全表示"
 
+_DETAIL_FORM = "bsd00702:ch"
+
 _TOKEN_FIELDS = (
     "rx-token",
     "rx-loginKey",
@@ -105,7 +107,10 @@ def browser_fields(html: str, form: str) -> dict[str, str]:
     The list holds the read state of every notice in checkboxes. In a form, a checkbox that
     is left out means switched off, so requests from the list must carry all of them.
     """
-    return _successful_controls(_require(_parse(html), f"form#{form}"))
+    found = _parse(html).find("form", id=form)  # the ID may contain colons
+    if found is None:
+        raise PageStructureError(f"form#{form}")
+    return _successful_controls(found)
 
 
 def menu_id(html: str, label: str) -> str:
@@ -244,6 +249,19 @@ def open_all_tab(html: str) -> dict[str, str]:
         "funcForm:tabArea_newTab": _attribute(panels[ALL_TAB], "id"),
         "funcForm:tabArea_tabindex": index,
     }
+
+
+def show_files(html: str) -> dict[str, str] | None:
+    """The fields that make an open notice show its files, or None if it has no such button.
+
+    Other buttons of the detail open the next notice, so this one is found by its label only.
+    """
+    fields = browser_fields(html, _DETAIL_FORM)
+    for button in _parse(html).select("button[name]"):
+        name = _attribute(button, "name")
+        if name.startswith(f"{_DETAIL_FORM}:") and button.get_text(strip=True) == "添付資料を確認":
+            return {**fields, **_trigger(name, execute=name)}
+    return None
 
 
 def is_partial(answer: str) -> bool:

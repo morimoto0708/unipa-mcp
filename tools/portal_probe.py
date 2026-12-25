@@ -68,6 +68,7 @@ from notices_mcp.pages import (
     partial_updates,
     requested_transition,
     show_all,
+    show_files,
 )
 from notices_mcp.session import DownloadRequest, PortalPage, PortalSession
 
@@ -84,7 +85,7 @@ UI_WORDS = frozenset({
     "既読", "重要", "注目", "フラグ", "個人", "個人宛", "個別",
     "呼出", "呼び出し", "お知らせ", "検索", "次へ", "前へ", "次",
     "前", "最初", "最後", "件", "もっと見る", "閉じる", "戻る",
-    "未回答アラート", "確定",
+    "未回答アラート", "確定", "添付資料を確認", "印刷",
     "ログイン", "ログアウト", "未読にする", "既読にする", "ダウンロード", "一括ダウンロード",
 })
 # fmt: on
@@ -101,7 +102,7 @@ _COMPONENT_ID = re.compile(r"[A-Za-z][\w-]*(:[\w-]+)+", re.ASCII)
 _PAGE_PATH = re.compile(r"/[\w./-]+", re.ASCII)
 _CODE = re.compile(r"""'[^']*'|"[^"]*"|[^'"]+|['"]""")
 _SESSION_COOKIE = re.compile(r"(JSESSIONID=)([^;]+)")
-_DETAIL = r"#bsd00702\:dialogPanel"
+_FILES = r"#pkx02201\:dialogPanel"
 _SUBMIT = re.compile(r"PrimeFaces\.addSubmitParam\('([^']+)',\s*\{(.*?)\}\)\.submit\('", re.DOTALL)
 _PARAMETER = re.compile(r"'([^']+)'\s*:\s*'([^']*)'")
 _SHORT = 24
@@ -478,27 +479,45 @@ async def _restore(visit: _Visit, entry: ListEntry) -> None:
 
 
 async def _receive_attachment(visit: _Visit, html: str) -> None:
-    """Fetch the first attachment by the link that a browser would follow."""
-    for link in parse(html).select(f"{_DETAIL} a, {_DETAIL} button"):
-        found = _SUBMIT.search(str(link.get("onclick") or ""))
-        if not found:
+    """Show the files of the open notice and fetch one as a browser would."""
+    button = show_files(html)
+    if button is None:
+        raise ProbeProblemError("the notice has no button for attachments")
+    async with visit.call() as call:
+        html = await visit.session.update(html, button, call)
+    offered = _downloads(html)
+    if not offered:
+        raise ProbeProblemError("no attachment was recognized in the list of files")
+    question = "添付とみられる「{}」を受信します。"
+    accepted = (link for label, link in offered if visit.person.confirm(question.format(label)))
+    request = next(accepted, None)
+    if request is None:
+        raise ProbeProblemError("the attachment was declined")
+    size = 0
+    async with visit.call() as call, visit.session.download(request, call) as stream:
+        async for chunk in stream.chunks():
+            size += len(chunk)
+        visit.summary.append(
+            f"file received: {size:,} bytes, announced size matches: "
+            f"{'not announced' if stream.size is None else _yes(stream.size == size)}"
+        )
+
+
+def _downloads(html: str) -> list[tuple[str, DownloadRequest]]:
+    """Links and buttons in the list of files that send a form instead of calling a script."""
+    offered: list[tuple[str, DownloadRequest]] = []
+    for link in parse(html).select(f"{_FILES} a, {_FILES} button[type=submit][name]"):
+        code = str(link.get("onclick") or "")
+        form = link.find_parent("form")
+        if found := _SUBMIT.search(code):
+            target, params = found[1], dict(_PARAMETER.findall(found[2]))
+        elif link.name == "button" and form and "PrimeFaces.ab(" not in code:
+            target, params = str(form.get("id")), {str(link["name"]): ""}
+        else:
             continue
-        if not visit.person.confirm(
-            f"添付とみられる「{link.get_text(' ', strip=True)}」を受信します。"
-        ):
-            raise ProbeProblemError("the attachment was declined")
-        params = dict(_PARAMETER.findall(found[2]))
-        request = DownloadRequest(found[1], {**browser_fields(html, found[1]), **params})
-        size = 0
-        async with visit.call() as call, visit.session.download(request, call) as stream:
-            async for chunk in stream.chunks():
-                size += len(chunk)
-            visit.summary.append(
-                f"file received: {size:,} bytes, announced size matches: "
-                f"{'not announced' if stream.size is None else _yes(stream.size == size)}"
-            )
-        return
-    raise ProbeProblemError("no attachment was recognized in the detail")
+        request = DownloadRequest(target, {**browser_fields(html, target), **params})
+        offered.append((link.get_text(" ", strip=True), request))
+    return offered
 
 
 async def _expired_step(visit: _Visit) -> None:

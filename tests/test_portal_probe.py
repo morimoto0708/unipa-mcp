@@ -4,7 +4,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
-from fake_portal import BASE_URL, PASSWORD, SHOW_ALL, USER_ID, FakeNotice, FakePortal
+from fake_portal import BASE_URL, PASSWORD, SHOW_ALL, SHOW_FILES, USER_ID, FakeNotice, FakePortal
 from portal_probe import (
     ProbeResult,
     UnsafeReportError,
@@ -331,7 +331,9 @@ def test_the_attachment_step_receives_a_file_without_keeping_it(tmp_path: Path) 
     assert result.problem is None
     assert "marker.pdf" in visitor.questions[1]
     assert _states(portal) == before
+    assert _sources(portal, "bsd00702:ch") == [SHOW_FILES]  # never the next notice
     report = result.report.read_text()
+    assert "添付資料を確認" in report
     assert "file received: 1,400 bytes, announced size matches: yes" in report
     assert "disposition: filename*" in report
     assert "marker" not in report
@@ -348,6 +350,17 @@ def test_a_declined_or_missing_attachment_is_not_fetched(tmp_path: Path) -> None
         assert "attachment" in (result.problem or "")
     assert _states(portal) == before
     assert not [r for r in portal.requests if any(":file:" in name for name in r.fields)]
+
+
+def test_a_file_behind_a_plain_button_is_received_too(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+    portal.files_as_buttons = True
+    visitor = Visitor("marker-unread", True, False, True)  # the first button is declined
+    result = run(portal, tmp_path / "out", step="attachment", visitor=visitor)
+    assert result.problem is None
+    assert "閉じる" in visitor.questions[1]
+    assert "marker.pdf" in visitor.questions[2]
+    assert "file received: 1,400 bytes" in result.report.read_text()
 
 
 def test_a_failure_after_opening_still_restores_the_unread_state(tmp_path: Path) -> None:

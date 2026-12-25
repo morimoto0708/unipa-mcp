@@ -102,11 +102,24 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - The answer to the toggle already contains the full list with the new state.
 - **Implications**: The method for `UnreadMode.RESTORE` works. Still open: whether opening marks a notice as read (G2), and restoring after opening.
 
+### Seventh run on the real portal: a notice detail
+- **Context**: Same day, probe step `detail` on an unread notice. The Student allowed the output of this run to be read; only structure and counts were taken from it.
+- **Findings**:
+  - Opening is one partial request. The answer (3 KB) updates `bsd00702:dialogPanel` and does not contain the list.
+  - Opening marked the notice as read. The toggle marked it as unread again. A fresh list confirmed both.
+  - Exactly one of 89 entries changed by opening. After restoring, all fields of all 89 entries were as before the run.
+  - The detail is a form of its own, `bsd00702:ch`, with a table of label and value: 差出人, カテゴリ, 件名, 本文 (`div.fr-box.fr-view`), 掲示期間 (two dates with time).
+  - The form has buttons that open the previous and the next notice, and a toggle for the flag. It has no toggle for the read state.
+  - Attachments are not in the table. A button 添付資料を確認 at the bottom shows them.
+- **Implications**: `UnreadMode.RESTORE` is proven. Requests from the detail must never name the previous or next button, because each would open another notice; `show_files` finds its button by the label. Reading the names and sizes of attachments takes one more request per notice.
+- **Still open**: the list of files behind the button, probably in `pkx02201:dialogPanel`, and whether the button also appears on notices without attachments (G8); the answer to an expired session (G9).
+
 ### Gate results
 | Gate | Result | Decision |
 |------|--------|----------|
-| G1 | Login and list work over HTTP; detail open | Continue |
-| G3 | The toggle works over HTTP in both directions | `UnreadMode.RESTORE` is possible; confirm after opening a notice |
+| G1 | Login, list, and detail work over HTTP | Continue |
+| G2 | No, opening marks a notice as read | Go to G3 |
+| G3 | The toggle works over HTTP, also after opening | `UnreadMode.RESTORE` |
 | G4 | No permanent ID | Go to G5 |
 | G5 | Posting date is shown, category too | List key is title, posting date, and category; 2 of 89 entries stay ambiguous |
 | G6 | One tab holds all notices | Read 全表示 only |

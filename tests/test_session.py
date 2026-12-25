@@ -355,7 +355,7 @@ def test_a_download_is_streamed_with_its_size() -> None:
         call = bench.call()
         await bench.session.open_page(NOTICES, call)
         await bench.session.submit("funcForm", {"funcForm:open:0": ""}, call)
-        request = DownloadRequest("funcForm", {"funcForm:file:0:0": ""})
+        request = DownloadRequest("pkx02201:ch", {"pkx02201:ch:file:0:0": ""})
         async with bench.session.download(request, call) as stream:
             assert stream.size == 9
             assert b"".join([chunk async for chunk in stream.chunks()]) == b"x" * 9

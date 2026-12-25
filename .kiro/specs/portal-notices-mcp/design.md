@@ -167,7 +167,9 @@ The pages after login have never been seen. This gate runs **before** `pages`, `
 
 `UnreadMode` is `UNAVAILABLE` in code until G2 or G3 passes, so an unverified build cannot mark notices as read.
 
-Evidence so far: the toggle on the list works over HTTP in both directions (`research.md`, sixth run). Whether it also restores a notice that was marked as read by opening it is checked with the probe step `detail`; `UnreadMode` changes only after that.
+Result: G2 failed and G3 passed on the real portal, also for a notice that was marked as read by opening it (`research.md`, seventh run). The unread mode is therefore `UnreadMode.RESTORE`.
+
+The detail is an update of the dialog `bsd00702:dialogPanel` with its own form. Its buttons for the previous and the next notice are never sent. The attachments need one more request, for the button 添付資料を確認.
 
 ## System Flows
 

@@ -286,5 +286,6 @@ The name and address of the university stay in git-ignored files. They must not 
 - Some buttons do nothing in an ordinary form post; use `PortalSession.update` for them.
 - The full notice list needs `open_all_tab` and then `show_all`, both through `PortalSession.update`; see `_show_all` in the probe.
 - `pages.list_entries` was written for the probe; 3.1 completes it and its tests instead of starting anew. `ListEntry` has the category.
+- The detail has buttons that open the previous and next notice; never send them. `pages.show_files` gives the request for the attachments.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

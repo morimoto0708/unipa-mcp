@@ -26,6 +26,7 @@ from notices_mcp.pages import (
     reminder_confirmation,
     requested_transition,
     show_all,
+    show_files,
 )
 
 TOKENS = """
@@ -346,6 +347,24 @@ def test_entries_are_read_from_their_own_row() -> None:
 def test_an_entry_that_cannot_be_read_is_an_unexpected_structure(row: str) -> None:
     with pytest.raises(PageStructureError):
         list_entries(_entries(row))
+
+
+def test_the_files_of_a_notice_are_shown_by_the_button_of_its_detail() -> None:
+    button = '<button type="submit" name="bsd00702:ch:{}"><span>{}</span></button>'
+    detail = """<div id="bsd00702:dialogPanel"><form id="bsd00702:ch">
+<input type="hidden" name="bsd00702:ch" value="bsd00702:ch">
+<input type="checkbox" name="bsd00702:ch:flag" checked>{}{}</form></div>"""
+    next_notice = button.format("a", "ui-button")
+    assert show_files(detail.format(next_notice, button.format("b", "添付資料を確認"))) == {
+        "bsd00702:ch": "bsd00702:ch",
+        "bsd00702:ch:flag": "on",
+        "javax.faces.source": "bsd00702:ch:b",
+        "javax.faces.partial.execute": "bsd00702:ch:b",
+        "bsd00702:ch:b": "bsd00702:ch:b",
+    }
+    assert show_files(detail.format(next_notice, "")) is None
+    with pytest.raises(PageStructureError):
+        show_files('<div id="bsd00702:dialogPanel"></div>')
 
 
 def test_a_page_without_the_notice_tabs_is_an_unexpected_structure() -> None:

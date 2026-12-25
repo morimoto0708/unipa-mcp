@@ -127,7 +127,7 @@ def test_an_attachment_can_be_downloaded_from_an_open_notice() -> None:
         state = form_state(detail)
         response = await browser.post(
             urljoin(BASE_URL, state.action),
-            data={**state.fields, "funcForm:file:0:0": "funcForm:file:0:0"},
+            data={**state.fields, "pkx02201:ch:file:0:0": "pkx02201:ch:file:0:0"},
         )
         assert response.content == b"%PDF-"
 

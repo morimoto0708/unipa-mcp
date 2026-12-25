@@ -26,6 +26,9 @@ TRANSITION = "headerForm:j_idt109"
 SHOW_ALL = "funcForm:tabArea:1:j_idt414"
 _FIRST_ROWS = 15
 _DETAIL_PANEL = "bsd00702:dialogPanel"
+SHOW_FILES = "bsd00702:ch:j_idt514"
+_FILES_PANEL = "pkx02201:dialogPanel"
+_FILES_FORM = "pkx02201:ch"
 
 
 @dataclass
@@ -55,6 +58,7 @@ class _Session:
     confirmed: bool = False
     all_shown: bool = False
     all_tab_opened: bool = False
+    opened: int = 0
 
 
 class FakePortal:
@@ -65,6 +69,7 @@ class FakePortal:
         self.partial_redirect = ""
         self.opening_marks_as_read = True
         self.unread_toggle_works = True
+        self.files_as_buttons = False
         self.page_type = "text/html"  # the real portal sometimes labels a page text/xml
         self.sessions_never_work = False
         self.unknown_page_after_login = False
@@ -160,7 +165,7 @@ class FakePortal:
             if name.endswith("_input"):
                 continue
             match name.split(":"):
-                case ["funcForm", "file", notice, position]:
+                case ["pkx02201", "ch", "file", notice, position]:
                     return self._file(int(notice), int(position))
                 case ["funcForm", "open", notice]:
                     self.notices[int(notice)].unread = False
@@ -204,8 +209,12 @@ class FakePortal:
             case ["funcForm", "open", number]:
                 if self.opening_marks_as_read:
                     self.notices[int(number)].unread = False
-                detail = f'<div id="{_DETAIL_PANEL}">{self._detail(int(number))}</div>'
+                session.opened = int(number)
+                detail = f'<div id="{_DETAIL_PANEL}">{self._detail(session.opened)}</div>'
                 return self._partial(session, {_DETAIL_PANEL: detail})
+            case ["bsd00702", "ch", _] if SHOW_FILES in fields and "bsd00702:ch" in fields:
+                files = f'<div id="{_FILES_PANEL}">{self._files(session.opened)}</div>'
+                return self._partial(session, {_FILES_PANEL: files})
             case _:
                 pass
         return self._partial(session)
@@ -252,7 +261,8 @@ class FakePortal:
 <input type="hidden" name="javax.faces.ViewState" value="view-{session.token}"></form>
 <nav id="mainMenu">{item if menu else ""}</nav>
 <form id="funcForm" method="post" action="{session.path}">{content}</form>
-<div id="bsd00702:dialog"><span>掲示内容</span><div id="bsd00702:dialogPanel"></div></div>""")
+<div id="bsd00702:dialog"><span>掲示内容</span><div id="{_DETAIL_PANEL}"></div></div>
+<div id="pkx02201:dialog"><span>添付</span><div id="{_FILES_PANEL}"></div></div>""")
 
     def _notice_list(self, session: _Session) -> str:
         """The list as recorded from the real portal, with three of its tabs."""
@@ -294,26 +304,43 @@ class FakePortal:
 <span class="ui-button-text">{label}</span></div></span></div>"""
 
     def _detail(self, number: int) -> str:
+        """The detail as recorded from the real portal: a form of its own inside the dialog."""
         notice = self.notices[number]
-        files = "".join(
-            f"""<a id="funcForm:file:{number}:{position}" href="#"
- onclick="PrimeFaces.addSubmitParam('funcForm',{{'funcForm:file:{number}:{position}':
-'funcForm:file:{number}:{position}'}}).submit('funcForm');return false;">{escape(name)}</a>
-({len(content)}B)<br>"""
-            for position, (name, content) in enumerate(notice.attachments.items())
-        )
         rows = {
-            "件名": escape(notice.title),
             "差出人": escape(notice.sender),
             "カテゴリ": escape(notice.category),
-            "掲示期間": "<span>2026/04/01 09:00</span><span>～</span><span>2026/04/30 17:00</span>",
-            "本文": notice.body,
-            "添付ファイル": files,
+            "件名": escape(notice.title),
+            "本文": f'<div class="fr-box fr-view">{notice.body}</div>',
+            "掲示期間": "<span>2026/04/01(水) 09:00</span><span class='fromto'>～</span>"
+            "<span>2026/04/30(木) 17:00</span>",
         }
         table = "".join(
-            f"<tr><td>{label}</td><td>{value}</td></tr>" for label, value in rows.items()
+            f'<tr><td class="ui-widget-header"><label>{label}</label></td><td>{value}</td></tr>'
+            for label, value in rows.items()
         )
-        return f'<div class="ui-outputpanel"><table class="singleTable">{table}</table></div>'
+        return f"""<form id="bsd00702:ch" method="post" action="{_NOTICES_PATH}">
+<input type="hidden" name="bsd00702:ch" value="bsd00702:ch">
+{_script_button("bsd00702:ch:j_idt470", "ui-button")}
+<div id="bsd00702:ch:table"><table class="singleTable">{table}</table></div>
+{_script_button(SHOW_FILES, "添付資料を確認") if notice.attachments else ""}</form>"""
+
+    def _files(self, number: int) -> str:
+        """The files of a notice. This part is assumed; it is not recorded yet."""
+        files = "".join(
+            f"""<a id="{_FILES_FORM}:file:{number}:{position}" href="#"
+ onclick="PrimeFaces.addSubmitParam('{_FILES_FORM}',{{'{_FILES_FORM}:file:{number}:{position}':
+'{_FILES_FORM}:file:{number}:{position}'}}).submit('{_FILES_FORM}');return false;"
+>{escape(name)}</a> ({len(content)}B)<br>"""
+            for position, (name, content) in enumerate(self.notices[number].attachments.items())
+        )
+        if self.files_as_buttons:
+            files = '<button type="submit" name="pkx02201:ch:close">閉じる</button>' + "".join(
+                f'<button type="submit" name="{_FILES_FORM}:file:{number}:{position}">'
+                f"{escape(name)}</button>"
+                for position, name in enumerate(self.notices[number].attachments)
+            )
+        return f"""<form id="{_FILES_FORM}" method="post" action="{_NOTICES_PATH}">
+<input type="hidden" name="{_FILES_FORM}" value="{_FILES_FORM}">{files}</form>"""
 
     def _file(self, notice: int, position: int) -> httpx2.Response:
         name, content = list(self.notices[notice].attachments.items())[position]
@@ -346,6 +373,12 @@ def transition_script(called: bool) -> str:
     return f"""<script>autoTransition = function() {{PrimeFaces.ab({{s:"{TRANSITION}",
 f:"headerForm",p:"{TRANSITION}",u:"@all",d:2000,pa:arguments[0]}});}}</script>
 <script>$(function(){{{call}$(function() {{other();}});}});</script>"""
+
+
+def _script_button(name: str, label: str) -> str:
+    return f"""<button type="submit" id="{name}" name="{name}"
+ onclick="PrimeFaces.ab({{s:&quot;{name}&quot;,p:&quot;{name}&quot;}});return false;"
+><span class="ui-button-text">{label}</span></button>"""
 
 
 def _page(content: str) -> httpx2.Response:
