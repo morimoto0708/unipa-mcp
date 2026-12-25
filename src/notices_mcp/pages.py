@@ -14,7 +14,7 @@ from html import unescape
 
 from bs4 import BeautifulSoup, Tag
 
-from notices_mcp.models import AttachmentLink, ListEntry, PageStructureError
+from notices_mcp.models import AttachmentLink, ListEntry, PageStructureError, PortalList
 
 USER_ID_FIELD = "loginForm:userId"
 PASSWORD_FIELD = "loginForm:password"  # noqa: S105  the name of the field, not a password
@@ -184,14 +184,16 @@ def list_tabs(html: str) -> dict[str, ListTab]:
     return tabs
 
 
-def list_entries(html: str) -> tuple[ListEntry, ...]:
-    """The notices that the tab of all notices shows, each read from its own row."""
+def parse_list(html: str) -> PortalList:
+    """The tab of all notices, each entry read from its own row."""
     panels = _tab_panels(html)
     if ALL_TAB not in panels:
         raise PageStructureError("tab of all notices")
-    return tuple(
-        _list_entry(row) for row in panels[ALL_TAB].select("div.ui-scrollpanel > div.alignRight")
-    )
+    rows = panels[ALL_TAB].select("div.ui-scrollpanel > div.alignRight")
+    entries = tuple(_list_entry(row) for row in rows)
+    total = list_tabs(html)[ALL_TAB].total
+    # Without a total nobody knows whether something is missing, so that is not complete either.
+    return PortalList(entries, complete=total == len(entries) and show_all(html) is None)
 
 
 def _list_entry(row: Tag) -> ListEntry:

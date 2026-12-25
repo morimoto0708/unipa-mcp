@@ -103,7 +103,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Requirements: 7.1, 7.4_
 
 - [ ] 3. Core: parsing, matching, archive, and notice operations
-- [ ] 3.1 (P) Read the notice list from portal pages
+- [x] 3.1 (P) Read the notice list from portal pages
   - Read title, posting date, category, attention mark, and unread state of each entry from inside that entry
   - Read the displayed total and the further pages or tabs found in the gate
   - Done when hand-made pages that follow the recorded structure give the right state for entries with different states
@@ -284,7 +284,6 @@ The name and address of the university stay in git-ignored files. They must not 
 - Requests that send `funcForm` from the notice list must carry `browser_fields`; a checkbox that is left out means switched off and could mark notices as read.
 - Some buttons do nothing in an ordinary form post; use `PortalSession.update` for them.
 - The full notice list needs `open_all_tab` and then `show_all`, both through `PortalSession.update`; see `_show_all` in the probe.
-- `pages.list_entries` was written for the probe; 3.1 completes it and its tests instead of starting anew. `ListEntry` has the category.
 - The detail has buttons that open the previous and next notice; never send them. `pages.show_files` gives the request for the attachments.
 - A file must be prepared by a partial request before it is downloaded; `pages.attachments` has the fields for both. Without the first one the portal sends a page.
 - An expired session is `PageKind.EXPIRED`, a small page without a login form; partial answers may have spaces around `CDATA`.

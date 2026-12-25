@@ -344,7 +344,7 @@ class PageKind(Enum):
 
 def classify(html: str, *, after_login: bool) -> PageKind: ...
 def form_state(html: str) -> FormState: ...              # rx tokens, ViewState, action
-def parse_list(html: str) -> ParsedList: ...             # entries, displayed total, further pages
+def parse_list(html: str) -> PortalList: ...             # entries, complete
 def parse_detail(html: str) -> NoticeDetail: ...         # labels 件名 差出人 カテゴリ 掲示期間 本文
 def body_to_text(body_html: str) -> str: ...
 ```
@@ -411,7 +411,7 @@ class NoticeBoard:
                  ) -> AbstractAsyncContextManager[DownloadStream]: ...
     async def restore_unread(self, entry: ListEntry, call: CallContext) -> None: ...
 ```
-- `PortalList.complete` is true only if every tab and page was read and the entry count equals the displayed total, when there is one. `fetch_list` opens the list, opens the tab 全表示 and sends its button すべて表示する with `update` if it is there, and compares with 全N件.
+- `PortalList.complete` is true only if every tab and page was read and the entry count equals the displayed total. Without a displayed total the list counts as incomplete. `fetch_list` opens the list, opens the tab 全表示 and sends its button すべて表示する with `update` if it is there, and compares with 全N件.
 - Every request that sends `funcForm` from the list carries `pages.browser_fields`. The checkboxes of the list hold the read state of each notice, and in a form a missing one means switched off.
 - Allowed portal writes are login and `restore_unread`. `NoticeBoard` has no other state-changing operation, and `restore_unread` is refused for a notice that was read before the call.
 

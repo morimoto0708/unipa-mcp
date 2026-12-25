@@ -20,11 +20,11 @@ from notices_mcp.pages import (
     browser_fields,
     classify,
     form_state,
-    list_entries,
     list_tabs,
     login_form,
     menu_id,
     open_all_tab,
+    parse_list,
     partial_redirect,
     reminder_confirmation,
     requested_transition,
@@ -324,7 +324,7 @@ def _entries(*rows: str) -> str:
 
 
 def test_entries_are_read_from_their_own_row() -> None:
-    first, second = list_entries(_entries(_entry(0, unread=False), _entry(1, unread=True)))
+    first, second = parse_list(_entries(_entry(0, unread=False), _entry(1, unread=True))).entries
     assert (first.title, first.category, first.posted_on) == (
         "題名 0",
         "お知らせ(教務)",
@@ -349,6 +349,15 @@ def test_entries_are_read_from_their_own_row() -> None:
     }
 
 
+def test_a_list_is_complete_only_if_it_shows_as_many_entries_as_it_counts() -> None:
+    rows = _entries(_entry(0, unread=False), _entry(1, unread=True))
+    whole = parse_list(rows.replace("全12件", "全2件"))
+    assert (len(whole.entries), whole.complete) == (2, True)
+    button = f'<button name="{SHOW_ALL}">すべて表示する</button>'
+    for part in ("全12件", f"全2件{button}", ""):
+        assert not parse_list(rows.replace("全12件", part)).complete
+
+
 @pytest.mark.parametrize(
     "row",
     [
@@ -359,7 +368,7 @@ def test_entries_are_read_from_their_own_row() -> None:
 )
 def test_an_entry_that_cannot_be_read_is_an_unexpected_structure(row: str) -> None:
     with pytest.raises(PageStructureError):
-        list_entries(_entries(row))
+        parse_list(_entries(row))
 
 
 def test_the_files_of_a_notice_are_shown_by_the_button_of_its_detail() -> None:

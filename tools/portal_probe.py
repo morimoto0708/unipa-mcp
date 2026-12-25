@@ -63,10 +63,10 @@ from notices_mcp.pages import (
     browser_fields,
     classify,
     is_partial,
-    list_entries,
     list_tabs,
     open_all_tab,
     parse,
+    parse_list,
     partial_updates,
     requested_transition,
     show_all,
@@ -558,7 +558,7 @@ def _key(entry: ListEntry) -> tuple[str, str, date | None]:
 
 def _distinct(html: str) -> list[ListEntry]:
     """The entries that cannot be mistaken for another one."""
-    entries = list_entries(html)
+    entries = parse_list(html).entries
     keys = Counter(_key(entry) for entry in entries)
     return [entry for entry in entries if keys[_key(entry)] == 1]
 
