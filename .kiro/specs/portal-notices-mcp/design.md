@@ -221,7 +221,7 @@ stateDiagram-v2
 
 - One tool call logs in again at most once. If the session still looks expired, the call reports `portal_session_failed`.
 - Rejected means that the login form came back **with an error message** after submitting credentials. A login form without a message, a maintenance page, an HTTP error, or an unknown page means unavailable.
-- The cool-down prevents repeated logins that could lock the account when the cause is unknown.
+- The cool-down prevents repeated logins that could lock the account when the cause is unknown. It applies only once credentials were sent; maintenance or a network error before that does not start it.
 - `Stopped` is persisted with a salted `scrypt` fingerprint of the credentials. At startup a different fingerprint clears the stop; the command `clear-login-stop` clears it explicitly. The stop is read from the archive before every login.
 
 ### Deciding between archive and portal

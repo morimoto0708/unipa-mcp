@@ -1,6 +1,10 @@
 """The login to the portal, and every request that is sent to it."""
 
 import asyncio
+import hashlib
+import hmac
+import logging
+import secrets
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -15,6 +19,7 @@ from notices_mcp.models import (
     Clock,
     CredentialsRejected,
     DeadlineReached,
+    LoginStopped,
     PortalUnavailable,
     SessionExpired,
     SessionFailed,
@@ -34,6 +39,10 @@ from notices_mcp.pages import (
 
 _MAX_REDIRECTS = 5
 _REQUEST_TIMEOUT = 30.0
+_LOGIN_PAUSE = 300.0
+_LOGIN_STOP_KEY = "login_stop"
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +71,11 @@ class DownloadStream:
         return self._response.aiter_bytes(64 * 1024)
 
 
+def clear_login_stop(store: StateStore) -> None:
+    """Allow logins again after the Administrator has dealt with a rejection."""
+    store.set(_LOGIN_STOP_KEY, None)
+
+
 class PortalSession:
     """Keeps one login and reuses it. Calls must hold the pacer's lane.
 
@@ -87,6 +101,10 @@ class PortalSession:
         self._store = store
         self._clock = clock
         self._page: FormState | None = None
+        self._requests_sent = 0
+        self._next_login_at = 0.0
+        self._stop_not_stored = False
+        self._checked_stop: tuple[str, bool] | None = None
         self._client = httpx2.AsyncClient(
             transport=transport,
             headers={"User-Agent": "notices-mcp"},
@@ -138,9 +156,26 @@ class PortalSession:
             size = int(length) if length.isdecimal() and not encoded else None
             yield DownloadStream(size, media_type or "application/octet-stream", response)
 
+    def login_stopped(self) -> bool:
+        """Whether the portal has rejected these credentials and nobody has cleared the stop."""
+        if self._stop_not_stored:
+            return True
+        stored = self._store.get(_LOGIN_STOP_KEY)
+        if stored is None:
+            return False
+        if self._checked_stop is None or self._checked_stop[0] != stored:
+            salt = bytes.fromhex(stored.partition(":")[0])
+            same = hmac.compare_digest(self._fingerprint(salt), stored)
+            self._checked_stop = (stored, same)
+        return self._checked_stop[1]
+
     # --- Login and navigation --------------------------------------------------------------
 
     async def _log_in(self, call: CallContext) -> None:
+        if self.login_stopped():
+            raise LoginStopped("logins are stopped because the portal rejected the credentials")
+        if self._clock.monotonic() < self._next_login_at:
+            raise PortalUnavailable("logins are paused because the last one had no clear result")
         self._client.cookies.clear()
         html = await self._fetch("GET", self._base_url, None, call)
         if classify(html, after_login=False) is not PageKind.LOGIN:
@@ -150,14 +185,39 @@ class PortalSession:
             USER_ID_FIELD: self._user_id.get_secret_value(),
             PASSWORD_FIELD: self._password.get_secret_value(),
         }
-        html = await self._fetch("POST", form.action, {**form.fields, **credentials}, call)
-        match classify(html, after_login=True):
-            case PageKind.PORTAL:
-                self._page = form_state(html)
-            case PageKind.LOGIN_REJECTED:
-                raise CredentialsRejected("the portal rejected the user ID or the password")
-            case _:
-                raise PortalUnavailable("the portal did not complete the login")
+        sent_before = self._requests_sent
+        rejected = False
+        try:
+            html = await self._fetch("POST", form.action, {**form.fields, **credentials}, call)
+            match classify(html, after_login=True):
+                case PageKind.PORTAL:
+                    self._page = form_state(html)
+                case PageKind.LOGIN_REJECTED:
+                    rejected = True
+                    self._stop_logins()
+                    raise CredentialsRejected("the portal rejected the user ID or the password")
+                case _:
+                    raise PortalUnavailable("the portal did not complete the login")
+        finally:
+            # Repeating a login without knowing why it failed could lock the account.
+            unclear = self._page is None and not rejected
+            if unclear and self._requests_sent > sent_before:
+                self._next_login_at = self._clock.monotonic() + _LOGIN_PAUSE
+
+    def _stop_logins(self) -> None:
+        try:
+            self._store.set(_LOGIN_STOP_KEY, self._fingerprint(secrets.token_bytes(16)))
+        except Exception as error:  # the stop still holds until a restart
+            self._stop_not_stored = True
+            _logger.error("login stop not stored: %s", type(error).__name__)
+
+    def _fingerprint(self, salt: bytes) -> str:
+        """Identify the credentials without revealing them, to notice when they change."""
+        user_id = self._user_id.get_secret_value().encode()
+        password = self._password.get_secret_value().encode()
+        both = len(user_id).to_bytes(4) + user_id + password
+        digest = hashlib.scrypt(both, salt=salt, n=2**15, r=8, p=1, maxmem=2**26)
+        return f"{salt.hex()}:{digest.hex()}"
 
     async def _navigate(self, page: PortalPage, call: CallContext) -> str:
         # The menu is always used from the top page, as the portal may show surveys after login.
@@ -211,6 +271,7 @@ class PortalSession:
         try:
             for _ in range(_MAX_REDIRECTS + 1):
                 await self._pacer.request_slot(call.deadline)
+                self._requests_sent += 1
                 async with asyncio.timeout(call.deadline.remaining(self._clock)):
                     async with self._client.stream(method, url, data=fields) as response:
                         if not response.has_redirect_location:

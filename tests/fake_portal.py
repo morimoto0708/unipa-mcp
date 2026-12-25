@@ -5,7 +5,7 @@ are provisional: they follow the reference implementation only, until the struct
 pages is recorded. All texts are invented.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from html import escape
 from urllib.parse import parse_qsl, quote
@@ -55,6 +55,7 @@ class FakePortal:
         self.unknown_page_after_login = False
         self.redirect_next_to: str | None = None
         self.fail_next_with: Exception | None = None
+        self.before_answer: Callable[[httpx2.Request], None] | None = None
         self.requests: list[RecordedRequest] = []
         self.login_attempts = 0
         self._sessions: dict[str, _Session] = {}
@@ -71,6 +72,8 @@ class FakePortal:
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
         fields = dict(parse_qsl(request.content.decode(), keep_blank_values=True))
         self.requests.append(RecordedRequest(request.method, request.url, fields))
+        if self.before_answer:
+            self.before_answer(request)
         if self.fail_next_with:
             failure, self.fail_next_with = self.fail_next_with, None
             raise failure

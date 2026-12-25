@@ -51,7 +51,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 2.1, 2.2, 2.3_
   - _Boundary: PortalSession_
   - _Requirements: 1.4, 1.5, 1.6, 1.7, 1.10, 8.5_
-- [ ] 2.5 Stop logging in after rejected credentials
+- [x] 2.5 Stop logging in after rejected credentials
   - Keep the stop across restarts, and lift it when the credentials change or the stop is cleared
   - Pause for five minutes after a login that failed for any other reason
   - Done when tests show exactly one login attempt after a rejection, also after a restart, and no stop caused by maintenance or an unknown page
