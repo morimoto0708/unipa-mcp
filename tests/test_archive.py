@@ -1,16 +1,36 @@
+import asyncio
+import hashlib
 import sqlite3
 import stat
-from collections.abc import Iterator
-from dataclasses import replace
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 from support import FakeClock
 
-from notices_mcp.archive import LAST_COMPLETE_LIST, Archive, ArchiveError
+from notices_mcp.archive import (
+    LAST_COMPLETE_LIST,
+    Archive,
+    ArchiveError,
+    VersionDraft,
+    new_attachment_id,
+)
 from notices_mcp.matching import list_key, match
-from notices_mcp.models import Ambiguous, CatalogRecord, Certain, ListEntry, PostingStatus
+from notices_mcp.models import (
+    Ambiguous,
+    AttachmentStatus,
+    CatalogRecord,
+    Certain,
+    Change,
+    ListEntry,
+    Period,
+    PostingStatus,
+    StoredAttachment,
+    StoredVersion,
+    VersionContent,
+)
 
 
 @pytest.fixture
@@ -161,6 +181,184 @@ def test_requests_older_than_an_hour_are_forgotten(archive: Archive, clock: Fake
     clock.elapsed += 3600.5
     archive.log_request(clock.now())
     assert archive.requests_since(start - timedelta(days=1)) == [clock.now()]
+
+
+# --- Versions and attachments --------------------------------------------------------------
+
+
+@dataclass
+class Stream:
+    """A download that may break off after its last part."""
+
+    parts: tuple[bytes, ...]
+    breaks_off: bool = False
+    size: int | None = None
+    media_type: str = "application/pdf"
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        for part in self.parts:
+            yield part
+        if self.breaks_off:
+            raise ConnectionError
+
+
+def store(archive: Archive, content: bytes, name: str = "a.pdf") -> StoredAttachment:
+    blob = asyncio.run(archive.store_blob(Stream((content[:1], content[1:]))))
+    return StoredAttachment(
+        id=new_attachment_id(),
+        file_name=name,
+        media_type=blob.media_type,
+        size=blob.size,
+        displayed_size="1KB",
+        sha256=blob.sha256,
+        status=AttachmentStatus.ARCHIVED,
+    )
+
+
+def missing(name: str = "a.pdf") -> StoredAttachment:
+    return StoredAttachment(
+        id=new_attachment_id(),
+        file_name=name,
+        media_type="",
+        size=None,
+        displayed_size="1KB",
+        sha256=None,
+        status=AttachmentStatus.FAILED,
+    )
+
+
+def draft(
+    clock: FakeClock, *files: StoredAttachment, body: str = "一\n二", complete: bool = True
+) -> VersionDraft:
+    clock.elapsed += 60
+    content = VersionContent("休講", body, "学務部", "授業", Period("始", None), files)
+    return VersionDraft(content, f"<p>{body}</p>", complete=complete, fetched_at=clock.now())
+
+
+@pytest.fixture
+def notice(archive: Archive, clock: FakeClock) -> str:
+    [known] = check(archive, clock, entry())
+    assert known
+    return known.id
+
+
+def read(archive: Archive, attachment: StoredAttachment) -> bytes:
+    content = archive.open_content(attachment.id)
+    assert content
+    whole = content.read(0, content.size)
+    assert hashlib.sha256(whole).hexdigest() == content.sha256
+    assert content.read(1, 2) == whole[1:3]
+    return whole
+
+
+def test_both_versions_of_an_updated_notice_can_be_read_back(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    with Archive(tmp_path, clock) as archive:
+        [known] = check(archive, clock, entry())
+        assert known
+        old = draft(clock, store(archive, b"one"), store(archive, b"same", "b.pdf"))
+        new = draft(clock, store(archive, b"two"), store(archive, b"same", "b.pdf"))
+        first = archive.save_version(known.id, old)
+        second = archive.save_version(known.id, new)
+        assert (first.change, second.change) == (Change.FIRST_FETCH, Change.UPDATED)
+    with Archive(tmp_path, clock) as archive:
+        for number, saved in ((1, old), (2, new)):
+            assert archive.version(known.id, number) == StoredVersion(
+                notice_id=known.id,
+                number=number,
+                content=saved.content,
+                body_html=saved.body_html,
+                complete=True,
+                fetched_at=saved.fetched_at,
+                confirmed_at=saved.fetched_at,
+            )
+        assert archive.version(known.id) == second.version
+        assert archive.versions(known.id) == [(1, old.fetched_at), (2, new.fetched_at)]
+        assert read(archive, old.content.attachments[0]) == b"one"
+        assert read(archive, new.content.attachments[0]) == b"two"
+        [record] = archive.records()
+        assert (record.latest_version, record.content_fetched_at) == (2, new.fetched_at)
+        assert len([path for path in (tmp_path / "blobs").rglob("*") if path.is_file()]) == 3
+
+
+def test_an_unchanged_notice_gets_no_new_version(
+    archive: Archive, clock: FakeClock, notice: str
+) -> None:
+    old, new = (draft(clock, store(archive, b"x")) for _ in range(2))
+    archive.save_version(notice, old)
+    result = archive.save_version(notice, new)
+    assert (result.change, len(archive.versions(notice))) == (Change.UNCHANGED, 1)
+    assert result.version
+    assert result.version.content == old.content  # the known identifiers stay valid
+    assert (result.version.fetched_at, result.version.confirmed_at) == (
+        old.fetched_at,
+        new.fetched_at,
+    )
+
+
+def test_a_file_that_was_missing_is_added_to_the_unchanged_version(
+    archive: Archive, clock: FakeClock, notice: str
+) -> None:
+    file = missing()
+    archive.save_version(notice, draft(clock, file, missing("b.pdf")))
+    assert archive.open_content(file.id) is None
+    archive.save_version(notice, draft(clock, missing("b.pdf"), store(archive, b"late")))
+    assert read(archive, file) == b"late"
+    latest = archive.version(notice)
+    assert latest
+    assert [f.status for f in latest.content.attachments] == [
+        AttachmentStatus.ARCHIVED,
+        AttachmentStatus.FAILED,
+    ]
+    assert len(archive.versions(notice)) == 1
+
+
+def test_an_incomplete_version_stays_apart_until_it_is_finished(
+    archive: Archive, clock: FakeClock, notice: str
+) -> None:
+    archive.save_version(notice, draft(clock, body="old"))
+    done = store(archive, b"x")
+    part = archive.save_version(notice, draft(clock, done, missing("b.pdf"), complete=False))
+    assert part.change is None
+    assert archive.incomplete_version(notice) == part.version
+    latest = archive.version(notice)
+    assert latest
+    assert (latest.number, archive.version(notice, 2)) == (1, None)
+    assert len(archive.versions(notice)) == 1
+    whole = archive.save_version(notice, draft(clock, done, store(archive, b"y", "b.pdf")))
+    assert whole.change is Change.UPDATED
+    assert whole.version == archive.version(notice, 2)
+    assert archive.incomplete_version(notice) is None
+
+
+def test_an_interrupted_download_leaves_nothing_behind(archive: Archive, tmp_path: Path) -> None:
+    with pytest.raises(ConnectionError):
+        asyncio.run(archive.store_blob(Stream((b"x",), breaks_off=True)))
+    files = [path.name for path in tmp_path.rglob("*") if path.is_file()]
+    assert files == ["archive.db"]
+
+
+def test_an_interrupted_save_leaves_the_last_version_as_it_was(
+    archive: Archive, clock: FakeClock, tmp_path: Path, notice: str
+) -> None:
+    archive.save_version(notice, draft(clock, body="old"))
+    before = archive.version(notice)
+    other = sqlite3.connect(tmp_path / "archive.db")
+    other.execute(
+        "CREATE TRIGGER refuse BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'x'); END"
+    )
+    other.close()
+    with pytest.raises(ArchiveError):
+        archive.save_version(notice, draft(clock, store(archive, b"x")))
+    assert archive.version(notice) == before
+    assert len(archive.versions(notice)) == 1
+
+
+def test_nothing_is_found_under_unknown_identifiers(archive: Archive, notice: str) -> None:
+    assert archive.version(notice) is None
+    assert archive.version("n-unknown", 1) is None
+    assert archive.open_content("a-unknown") is None
 
 
 # --- Files ---------------------------------------------------------------------------------

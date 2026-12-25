@@ -1,26 +1,36 @@
 """The only owner of the storage: catalog, versions, files, and state that survives a restart."""
 
+import hashlib
+import os
 import secrets
 import shutil
 import sqlite3
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Self
+from typing import BinaryIO, Self
 
-from notices_mcp.matching import list_key
+from notices_mcp.matching import list_key, pair_attachments, text_hash
 from notices_mcp.models import (
     JST,
     Ambiguous,
+    AttachmentStatus,
+    ByteStream,
     CatalogRecord,
     Certain,
+    Change,
     Clock,
     JournalEntry,
     ListEntry,
     Match,
+    Period,
     PostingStatus,
+    StoredAttachment,
+    StoredVersion,
     Unseen,
+    VersionContent,
 )
 
 LAST_COMPLETE_LIST = "last_complete_list_at"
@@ -88,6 +98,45 @@ FROM notices LEFT JOIN versions AS latest ON latest.notice_id = notices.id AND l
 
 class ArchiveError(Exception):
     """The storage cannot be used, or a write failed and changed nothing. Quotes no content."""
+
+
+@dataclass(frozen=True, slots=True)
+class VersionDraft:
+    """A fetched notice. It is incomplete while some of its attachments still have to come."""
+
+    content: VersionContent
+    body_html: str
+    complete: bool
+    fetched_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class SaveResult:
+    change: Change | None  # None for an incomplete version
+    version: StoredVersion
+
+
+@dataclass(frozen=True, slots=True)
+class StoredBlob:
+    sha256: str
+    size: int
+    media_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class ContentHandle:
+    path: Path
+    sha256: str
+    size: int
+
+    def read(self, offset: int, length: int) -> bytes:
+        with self.path.open("rb") as file:
+            file.seek(offset)
+            return file.read(length)
+
+
+def new_attachment_id() -> str:
+    return f"a-{secrets.token_hex(6)}"
 
 
 class Archive:
@@ -235,6 +284,187 @@ class Archive:
     def _set_status(self, notice_id: str, status: PostingStatus) -> None:
         self._db.execute("UPDATE notices SET posting_status = ? WHERE id = ?", (status, notice_id))
 
+    # --- Versions ----------------------------------------------------------------------------
+
+    def version(self, notice_id: str, number: int | None = None) -> StoredVersion | None:
+        """A complete version, the latest one by default."""
+        return self._version(
+            "notice_id = ? AND complete AND number = coalesce(?, number)", notice_id, number
+        )
+
+    def incomplete_version(self, notice_id: str) -> StoredVersion | None:
+        return self._version("notice_id = ? AND NOT complete", notice_id)
+
+    def versions(self, notice_id: str) -> list[tuple[int, datetime]]:
+        """Number and time of each complete version, oldest first."""
+        rows = self._db.execute(
+            "SELECT number, fetched_at FROM versions WHERE notice_id = ? AND complete"
+            " ORDER BY number",
+            (notice_id,),
+        )
+        return [(row["number"], datetime.fromisoformat(row["fetched_at"])) for row in rows]
+
+    def save_version(self, notice_id: str, draft: VersionDraft) -> SaveResult:
+        """Keep a fetched notice. Its files must have been stored before.
+
+        If nothing has changed, the known version stays, and only files that it lacked are added.
+        """
+        latest = self.version(notice_id)
+        pairs = None
+        if latest and text_hash(latest.content) == text_hash(draft.content):
+            pairs = pair_attachments(latest.content, draft.content)
+        with self._transaction():
+            self._db.execute(
+                "DELETE FROM versions WHERE notice_id = ? AND NOT complete", (notice_id,)
+            )
+            if not draft.complete:
+                change = None
+            elif latest is None:
+                change = Change.FIRST_FETCH
+            elif pairs is None:
+                change = Change.UPDATED
+            else:
+                change = Change.UNCHANGED
+            if latest and pairs is not None and change is Change.UNCHANGED:
+                number = latest.number
+                self._confirm_version(latest, pairs, draft.fetched_at)
+            else:
+                number = self._insert_version(notice_id, draft)
+        saved = self._version("notice_id = ? AND number = ?", notice_id, number)
+        assert saved is not None  # noqa: S101  it has just been written
+        return SaveResult(change, saved)
+
+    def _insert_version(self, notice_id: str, draft: VersionDraft) -> int:
+        content = draft.content
+        [number] = self._db.execute(
+            "SELECT coalesce(max(number), 0) + 1 FROM versions WHERE notice_id = ?", (notice_id,)
+        ).fetchone()
+        self._db.execute(
+            "INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                notice_id,
+                number,
+                draft.complete,
+                text_hash(content),
+                content.title,
+                content.body_text,
+                draft.body_html,
+                content.sender,
+                content.category,
+                content.period.start,
+                content.period.end,
+                _text(draft.fetched_at),
+                _text(draft.fetched_at),
+            ),
+        )
+        self._db.executemany(
+            "INSERT INTO attachments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    file.id,
+                    notice_id,
+                    number,
+                    position,
+                    file.file_name,
+                    file.media_type,
+                    file.size,
+                    file.displayed_size,
+                    file.sha256,
+                    file.status,
+                )
+                for position, file in enumerate(content.attachments)
+            ],
+        )
+        return number
+
+    def _confirm_version(
+        self,
+        version: StoredVersion,
+        pairs: Sequence[tuple[StoredAttachment, StoredAttachment]],
+        at: datetime,
+    ) -> None:
+        self._db.execute(
+            "UPDATE versions SET confirmed_at = ? WHERE notice_id = ? AND number = ?",
+            (_text(at), version.notice_id, version.number),
+        )
+        for known, fetched in pairs:
+            if known.sha256 is None and fetched.sha256 is not None:
+                self._db.execute(
+                    "UPDATE attachments SET media_type = ?, size = ?, sha256 = ?, status = ?"
+                    " WHERE id = ?",
+                    (
+                        fetched.media_type,
+                        fetched.size,
+                        fetched.sha256,
+                        AttachmentStatus.ARCHIVED,
+                        known.id,
+                    ),
+                )
+
+    def _version(self, condition: str, *values: object) -> StoredVersion | None:
+        row = self._db.execute(
+            f"SELECT * FROM versions WHERE {condition} ORDER BY number DESC LIMIT 1",  # noqa: S608
+            values,
+        ).fetchone()
+        if row is None:
+            return None
+        files = self._db.execute(
+            "SELECT * FROM attachments WHERE notice_id = ? AND version = ? ORDER BY position",
+            (row["notice_id"], row["number"]),
+        )
+        return StoredVersion(
+            notice_id=row["notice_id"],
+            number=row["number"],
+            content=VersionContent(
+                title=row["title"],
+                body_text=row["body_text"],
+                sender=row["sender"],
+                category=row["category"],
+                period=Period(row["period_start"], row["period_end"]),
+                attachments=tuple(_stored_attachment(file) for file in files),
+            ),
+            body_html=row["body_html"],
+            complete=bool(row["complete"]),
+            fetched_at=datetime.fromisoformat(row["fetched_at"]),
+            confirmed_at=datetime.fromisoformat(row["confirmed_at"]),
+        )
+
+    # --- Files -------------------------------------------------------------------------------
+
+    async def store_blob(self, stream: ByteStream) -> StoredBlob:
+        """Keep a file under its hash. It appears there only when it is whole and on the disk."""
+        staged = self._staging / secrets.token_hex(8)
+        try:
+            digest, size = hashlib.sha256(), 0
+            with _create(staged) as file:
+                async for chunk in stream.chunks():
+                    file.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+                file.flush()
+                os.fsync(file.fileno())
+            target = self._blob(digest.hexdigest())
+            if not target.exists():
+                target.parent.mkdir(mode=0o700, exist_ok=True)
+                staged.rename(target)
+                for directory in (target.parent, self._blobs):
+                    _sync_directory(directory)
+        finally:
+            staged.unlink(missing_ok=True)
+        return StoredBlob(digest.hexdigest(), size, stream.media_type)
+
+    def open_content(self, attachment_id: str) -> ContentHandle | None:
+        row = self._db.execute(
+            "SELECT sha256 FROM attachments WHERE id = ?", (attachment_id,)
+        ).fetchone()
+        if row is None or row["sha256"] is None:
+            return None
+        path = self._blob(row["sha256"])
+        return ContentHandle(path, row["sha256"], path.stat().st_size) if path.exists() else None
+
+    def _blob(self, sha256: str) -> Path:
+        return self._blobs / sha256[:2] / sha256
+
     # --- State that survives a restart -------------------------------------------------------
 
     def get(self, key: str) -> str | None:
@@ -286,6 +516,20 @@ class Archive:
             self._db.execute("DELETE FROM restore_journal WHERE notice_id = ?", (notice_id,))
 
 
+def _create(path: Path) -> BinaryIO:
+    """A new file that only its owner can read."""
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
+
+
+def _sync_directory(path: Path) -> None:
+    """Make sure that a renamed file is still there after a power failure."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def _text(at: datetime) -> str:
     """Times in one format, so that their order as text is their order in time."""
     return at.astimezone(JST).isoformat(timespec="microseconds")
@@ -304,4 +548,16 @@ def _catalog_record(row: sqlite3.Row) -> CatalogRecord:
         last_seen_at=datetime.fromisoformat(row["last_seen_at"]),
         latest_version=row["number"],
         content_fetched_at=row["fetched_at"] and datetime.fromisoformat(row["fetched_at"]),
+    )
+
+
+def _stored_attachment(row: sqlite3.Row) -> StoredAttachment:
+    return StoredAttachment(
+        id=row["id"],
+        file_name=row["file_name"],
+        media_type=row["media_type"],
+        size=row["size"],
+        displayed_size=row["displayed_size"],
+        sha256=row["sha256"],
+        status=AttachmentStatus(row["status"]),
     )

@@ -1,6 +1,6 @@
 """Domain types, error codes, and small contracts. No I/O and no business rules."""
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from enum import StrEnum
@@ -51,6 +51,14 @@ class AttachmentStatus(StrEnum):
     TOO_LARGE = "too_large"
     CAPACITY = "capacity"
     FAILED = "failed"
+
+
+class Change(StrEnum):
+    """What a fetch found out, compared with the archived version."""
+
+    FIRST_FETCH = "first_fetch"
+    UNCHANGED = "unchanged"
+    UPDATED = "updated"
 
 
 # --- Messages of the server ----------------------------------------------------------------
@@ -258,6 +266,18 @@ class StateStore(Protocol):
     def requests_since(self, at: datetime) -> list[datetime]:
         """Times later than `at`, oldest first."""
         ...
+
+
+class ByteStream(Protocol):
+    """A file on its way. Lets the archive store downloads without knowing the portal."""
+
+    @property
+    def size(self) -> int | None: ...
+
+    @property
+    def media_type(self) -> str: ...
+
+    def chunks(self) -> AsyncIterator[bytes]: ...
 
 
 # --- Expected failures ---------------------------------------------------------------------

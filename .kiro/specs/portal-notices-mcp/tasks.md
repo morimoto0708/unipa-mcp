@@ -131,7 +131,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 2.7_
   - _Boundary: Archive_
   - _Requirements: 2.3, 2.4, 2.11, 5.2, 6.7_
-- [ ] 3.5 Archive versions and attachments
+- [x] 3.5 Archive versions and attachments
   - Store files by content hash before committing the version, and keep incomplete versions apart from complete ones
   - Create a new version only when the content changed, keep all earlier ones, and never delete a complete version
   - Done when an interrupted save leaves no broken version, and both versions of an updated notice can be read back unchanged
