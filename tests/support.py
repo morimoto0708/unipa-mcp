@@ -3,12 +3,16 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from fake_portal import BASE_URL, PASSWORD, USER_ID, FakeNotice, FakePortal
 from pydantic import SecretStr
 
-from notices_mcp.models import JST, CallContext, Deadline
+from notices_mcp.archive import Archive, Limits
+from notices_mcp.board import NoticeBoard, UnreadMode
+from notices_mcp.models import JST, CallContext, Deadline, StateStore
 from notices_mcp.pacer import Pacer
+from notices_mcp.service import NoticeService
 from notices_mcp.session import PortalSession
 
 
@@ -58,7 +62,7 @@ class Bench:
     def __init__(
         self,
         portal: FakePortal | None = None,
-        store: MemoryStateStore | None = None,
+        store: StateStore | None = None,
         clock: FakeClock | None = None,
         password: str = PASSWORD,
         per_hour: int = 200,
@@ -85,7 +89,39 @@ class Bench:
         return CallContext(Deadline.after(seconds, self.clock))
 
 
-def run(bench: Bench, scenario: Callable[[Bench], Awaitable[None]]) -> None:
+class Desk(Bench):
+    """The service in front of the fake portal. A second one on the same directory is a restart."""
+
+    def __init__(
+        self,
+        directory: Path,
+        portal: FakePortal,
+        *,
+        clock: FakeClock | None = None,
+        password: str = PASSWORD,
+        per_hour: int = 200,
+        limits: Limits | None = None,
+        free_space: Callable[[], int] | None = None,
+        unread_mode: UnreadMode = UnreadMode.RESTORE,
+    ) -> None:
+        clock = clock or FakeClock()
+        self.archive = Archive(directory, clock, limits, free_space=free_space)
+        super().__init__(portal, self.archive, clock, password, per_hour)
+        self.service = NoticeService(
+            archive=self.archive,
+            session=self.session,
+            board=NoticeBoard(self.session, unread_mode),
+            pacer=self.pacer,
+            clock=clock,
+            response_seconds=60,
+        )
+
+    def run(self, scenario: Callable[[Desk], Awaitable[None]]) -> None:
+        with self.archive:
+            run(self, scenario)
+
+
+def run[B: Bench](bench: B, scenario: Callable[[B], Awaitable[None]]) -> None:
     async def main() -> None:
         async with bench.session:
             await scenario(bench)

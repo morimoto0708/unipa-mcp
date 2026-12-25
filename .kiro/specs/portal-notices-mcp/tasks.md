@@ -161,7 +161,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Requirements: 2.2, 2.11, 7.2, 7.5_
 
 - [ ] 4. Application behavior
-- [ ] 4.1 List notices from the portal and the archive
+- [x] 4.1 List notices from the portal and the archive
   - Check the portal first, share one check among simultaneous calls, and merge archived notices that were removed
   - Fall back to archived notices with the reason and the last check time when the portal, the login, or the hourly limit prevents a check
   - Apply filters, count all matches, and serve further parts from the stored result without portal access

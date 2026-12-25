@@ -289,6 +289,16 @@ class NoticesError(Exception):
     code: ClassVar[ErrorCode]
 
 
+class InvalidArguments(NoticesError):
+    """The whole call makes no sense. The message names the argument."""
+
+    code = ErrorCode.INVALID_ARGUMENTS
+
+
+class CursorExpired(NoticesError):
+    code = ErrorCode.CURSOR_EXPIRED
+
+
 class DeadlineReached(NoticesError):
     code = ErrorCode.NOT_COMPLETED
 
