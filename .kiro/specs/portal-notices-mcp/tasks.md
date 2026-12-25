@@ -145,7 +145,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when tests show refusal at the limit with old content still readable, any size accepted with 0, and removal of the oldest temporary copy
   - _Boundary: Archive_
   - _Requirements: 5.5, 5.6, 5.7, 5.8, 5.10_
-- [ ] 3.7 Extend the fake portal with notices
+- [x] 3.7 Extend the fake portal with notices
   - Imitate the recorded structure of the list, details, unread marking, the unread toggle, and attachments, with invented text only
   - Allow tests to add, change, remove, and reorder notices, and to interrupt any request
   - Done when a test can open a notice, see it become read, and set it back to unread

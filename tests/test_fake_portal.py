@@ -1,20 +1,36 @@
 """The fake portal must behave like a portal, or the tests that rely on it prove nothing."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from urllib.parse import urljoin
 
 import httpx2
-from fake_portal import BASE_URL, PASSWORD, USER_ID, FakeNotice, FakePortal
+import pytest
+from fake_portal import (
+    BASE_URL,
+    NEXT_NOTICE,
+    PASSWORD,
+    USER_ID,
+    FakeNotice,
+    FakePortal,
+)
 
 from notices_mcp.pages import (
     PASSWORD_FIELD,
     USER_ID_FIELD,
     PageKind,
+    apply_partial,
+    attachments,
+    browser_fields,
     classify,
     form_state,
     login_form,
     menu_id,
+    open_all_tab,
+    parse_detail,
+    parse_list,
+    show_all,
+    show_files,
 )
 
 type Browser = httpx2.AsyncClient
@@ -126,5 +142,84 @@ def test_a_file_that_was_not_prepared_is_answered_with_a_page() -> None:
         detail = await submit(browser, page, {"funcForm:open:0": ""})
         answer = await submit(browser, detail, {"pkx02201:ch:appendList:0:j_idt532": ""})
         assert classify(answer, after_login=False) is PageKind.PORTAL
+
+    browse(portal, scenario)
+
+
+async def script(browser: Browser, page: str, fields: Mapping[str, str]) -> str:
+    """Send a partial request, as the scripts of the portal do."""
+    state = form_state(page)
+    answer = await browser.post(
+        urljoin(BASE_URL, state.action),
+        data={**state.fields, **fields},
+        headers={"faces-request": "partial/ajax"},
+    )
+    return apply_partial(page, answer.text)
+
+
+def test_a_notice_becomes_read_by_opening_and_unread_again_by_the_toggle() -> None:
+    portal = FakePortal([FakeNotice("a", unread=False), FakeNotice("b", flagged=True)])
+
+    async def scenario(browser: Browser) -> None:
+        page = await open_notices(browser)
+        entry = parse_list(page).entries[1]
+        fields = {**browser_fields(page, "funcForm"), **entry.open_fields}
+        page = await script(browser, page, fields)
+        assert parse_detail(page).title == "b"
+        assert [notice.unread for notice in portal.notices] == [False, False]
+        page = await open_notices(browser)
+        entry = parse_list(page).entries[1]
+        assert not entry.unread
+        fields = {**browser_fields(page, "funcForm"), **entry.unread_fields}
+        page = await script(browser, page, fields)
+        assert [notice.unread for notice in portal.notices] == [False, True]
+        assert [entry.unread for entry in parse_list(page).entries] == [False, True]
+
+    browse(portal, scenario)
+    assert [notice.flagged for notice in portal.notices] == [False, True]
+
+
+def test_a_wrong_button_or_a_missing_checkbox_does_harm() -> None:
+    portal = FakePortal([FakeNotice(name, flagged=True) for name in "ab" * 8])
+
+    async def scenario(browser: Browser) -> None:
+        page = await open_notices(browser)
+        page = await script(browser, page, parse_list(page).entries[0].open_fields)
+        page = await script(browser, page, {"javax.faces.source": NEXT_NOTICE})
+        assert parse_detail(page).title == "b"
+        assert not portal.notices[1].unread
+        page = await open_notices(browser)
+        page = await script(browser, page, open_all_tab(page))
+        flag = "funcForm:flag:3_input"
+        fields = {name: value for name, value in (show_all(page) or {}).items() if name != flag}
+        await script(browser, page, fields)
+        assert [n for n, notice in enumerate(portal.notices) if not notice.flagged] == [3]
+
+    browse(portal, scenario)
+
+
+def test_notices_can_change_at_any_time_and_any_request_can_be_interrupted() -> None:
+    a, b = FakeNotice("a", attachments={"x": b"1"}), FakeNotice("b")
+    portal = FakePortal([a, b])
+
+    async def scenario(browser: Browser) -> None:
+        page = await open_notices(browser)
+        page = await script(browser, page, parse_list(page).entries[0].open_fields)
+        portal.notices[:] = [b, FakeNotice("c"), a]
+        page = await script(browser, page, show_files(page) or {})
+        assert [link.file_name for link in attachments(page)] == ["x"]  # still those of a
+        page = await open_notices(browser)
+        assert [entry.title for entry in parse_list(page).entries] == ["b", "c", "a"]
+
+        def interrupt(request: httpx2.Request) -> None:
+            if b"open%3A1" in request.content:
+                raise httpx2.ReadTimeout("marker")
+
+        portal.before_answer = interrupt
+        with pytest.raises(httpx2.ReadTimeout):
+            await script(browser, page, parse_list(page).entries[1].open_fields)
+        page = await script(browser, page, parse_list(page).entries[2].open_fields)
+        page = await script(browser, page, show_files(page) or {})
+        assert parse_detail(page).title == "a"
 
     browse(portal, scenario)

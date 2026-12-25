@@ -1,13 +1,14 @@
 """An in-memory portal for tests, used as an httpx2 transport.
 
-Login and tokens follow the public login page and the reference implementation. The notice pages
-are provisional: they follow the reference implementation only, until the structure of the real
-pages is recorded. All texts are invented.
+It follows the structure and behavior that `research.md` records from the real portal. All texts
+are invented. Tests may change `notices` at any time; what a page refers to is then found by its
+position, as nobody knows how the real portal treats an outdated list.
 """
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from html import escape
+from mimetypes import guess_type
 from urllib.parse import parse_qsl, quote
 
 import httpx2
@@ -27,6 +28,7 @@ SHOW_ALL = "funcForm:tabArea:1:j_idt414"
 _FIRST_ROWS = 15
 _DETAIL_PANEL = "bsd00702:dialogPanel"
 SHOW_FILES = "bsd00702:ch:j_idt514"
+NEXT_NOTICE = "bsd00702:ch:j_idt470"
 _FILES_PANEL = "pkx02201:dialogPanel"
 _FILES_FORM = "pkx02201:ch"
 
@@ -40,6 +42,7 @@ class FakeNotice:
     unread: bool = True
     posted_on: str = "2026/04/01"
     attention: bool = False
+    flagged: bool = False
     attachments: dict[str, bytes] = field(default_factory=dict[str, bytes])
 
 
@@ -58,7 +61,7 @@ class _Session:
     confirmed: bool = False
     all_shown: bool = False
     all_tab_opened: bool = False
-    opened: int = 0
+    opened: FakeNotice | None = None
     prepared: str = ""
 
 
@@ -120,7 +123,11 @@ class FakePortal:
         if request.method != "POST" or request.url.path != session.path:
             return self._login_page()
         partial = request.headers.get("faces-request") == "partial/ajax"
-        return self._act(session, fields, partial)
+        used, session.token = session.token, self._next()
+        response = self._act(session, fields, partial)
+        if "content-disposition" in response.headers:
+            session.token = used  # a file brings no new tokens
+        return response
 
     def _log_in(self, fields: Mapping[str, str]) -> httpx2.Response:
         self.login_attempts += 1
@@ -155,6 +162,7 @@ class FakePortal:
             for number, notice in enumerate(self.notices[:_FIRST_ROWS]):
                 # A missing checkbox counts as switched off, as in any form.
                 notice.unread = f"funcForm:unread:{number}_input" in fields
+                notice.flagged = f"funcForm:flag:{number}_input" in fields
             if not partial:  # recorded: the portal redraws the page, but shows no more entries
                 return self._portal_page(session, self._notice_list(session))
             session.all_shown = session.all_tab_opened
@@ -169,13 +177,13 @@ class FakePortal:
             match name.split(":"):
                 case ["pkx02201", "ch", "appendList", position, "j_idt532"]:
                     # recorded: without the request before it, the portal answers with a page
-                    if session.prepared == position:
+                    if session.opened and session.prepared == position:
                         session.prepared = ""
                         return self._file(session.opened, int(position))
                     return self._portal_page(session, self._notice_list(session))
                 case ["funcForm", "open", notice]:
-                    self.notices[int(notice)].unread = False
-                    return self._portal_page(session, self._detail(int(notice)))
+                    self._open(session, int(notice))
+                    return self._portal_page(session, self._detail(session))
                 case ["funcForm", "unread", notice]:
                     opened = self.notices[int(notice)]
                     opened.unread = not opened.unread
@@ -213,14 +221,14 @@ class FakePortal:
                     checked = f"funcForm:unread:{number}_input" in fields
                     self.notices[int(number)].unread = checked
             case ["funcForm", "open", number]:
-                if self.opening_marks_as_read:
-                    self.notices[int(number)].unread = False
-                session.opened = int(number)
-                detail = f'<div id="{_DETAIL_PANEL}">{self._detail(session.opened)}</div>'
-                return self._partial(session, {_DETAIL_PANEL: detail})
+                self._open(session, int(number))
+                return self._partial(session, {_DETAIL_PANEL: self._detail})
+            case ["bsd00702", "ch", _] if fields["javax.faces.source"] == NEXT_NOTICE:
+                position = [notice is session.opened for notice in self.notices].index(True)
+                self._open(session, position + 1)
+                return self._partial(session, {_DETAIL_PANEL: self._detail})
             case ["bsd00702", "ch", _] if SHOW_FILES in fields and "bsd00702:ch" in fields:
-                files = f'<div id="{_FILES_PANEL}">{self._files(session.opened)}</div>'
-                return self._partial(session, {_FILES_PANEL: files})
+                return self._partial(session, {_FILES_PANEL: self._files})
             case ["pkx02201", "ch", "appendList", position, "j_idt531"] if _FILES_FORM in fields:
                 session.prepared = position
                 return self._partial(session, {})
@@ -228,22 +236,31 @@ class FakePortal:
                 pass
         return self._partial(session)
 
+    def _open(self, session: _Session, number: int) -> None:
+        session.opened = self.notices[number]
+        if self.opening_marks_as_read:
+            session.opened.unread = False
+
     def _partial(
-        self, session: _Session, parts: Mapping[str, str] | None = None
+        self,
+        session: _Session,
+        panels: Mapping[str, Callable[[_Session], str]] | None = None,
     ) -> httpx2.Response:
-        """Answer a script: only the parts that changed, in the format of JavaServer Faces."""
+        """Answer a script: the panels that changed, by default the list, and the new tokens."""
         if self.partial_redirect:
             changes = f'<redirect url="{self.partial_redirect}"></redirect>'
         else:
-            session.token = self._next()
             form = f"""<form id="funcForm" method="post" action="{session.path}">
 {self._notice_list(session)}</form>"""
-            tokens = f'<input type="hidden" name="rx-token" value="{session.token}">'
+            parts = {
+                target: f'<div id="{target}">{panel(session)}</div>'
+                for target, panel in (panels or {}).items()
+            }
             updates = "".join(
                 f'<update id="{target}"><![CDATA[{content}]]></update>'
                 for target, content in {
-                    "headerForm:j_id16": tokens,
-                    **({"funcForm": form} if parts is None else parts),
+                    "headerForm:j_id16": _token(session),
+                    **({"funcForm": form} if panels is None else parts),
                 }.items()
             )
             view_state = f"<![CDATA[view-{session.token}]]>"
@@ -256,7 +273,6 @@ class FakePortal:
     def _portal_page(
         self, session: _Session, content: str, *, menu: bool = True
     ) -> httpx2.Response:
-        session.token = self._next()
         item = f"""<form id="menuForm" method="post" action="{session.path}">
 <a class="ui-menuitem-link"
  data-pfconfirmcommand="{{'menuForm:mainMenu_menuid':'{_NOTICES_MENU_ID}'}}"
@@ -285,7 +301,7 @@ class FakePortal:
         unread = sum(notice.unread for notice in self.notices)
         everything = f"""<div class="ui-scrollpanel">{rows}</div>
 <div class="keijiKensu">全{len(self.notices)}件{more}</div>"""
-        return f"""<input type="hidden" name="funcForm" value="funcForm">
+        return f"""<input type="hidden" name="funcForm" value="funcForm">{_token(session)}
 <input type="text" name="funcForm:keyword">
 <div class="ui-tabs" id="funcForm:tabArea"><ul>
 <li><a>グループ</a></li><li><a>全表示</a></li><li><a>未読</a></li><li><a>申込</a></li></ul>
@@ -299,22 +315,24 @@ class FakePortal:
     def _row(number: int, notice: FakeNotice) -> str:
         hidden = "" if notice.attention else "hiddenStyle"
         checked, label = ("checked", "既読にする") if notice.unread else ("", "未読にする")
+        flagged = "checked" if notice.flagged else ""
         target = f"funcForm:open:{number}"
         return f"""<div class="alignRight"><dl class="keiji" id="keiji">
 <i class="iconColorAttention {hidden}"></i><span class="keijiCategory">{notice.category}</span>
 <a class="ui-commandlink" id="{target}" href="#"
  onclick="PrimeFaces.ab({{s:&quot;{target}&quot;,p:&quot;{target}&quot;}});return false;"
 >{escape(notice.title)}</a> {notice.posted_on}</dl>
-<span class="inlineBlock"><div type="button"><input type="checkbox" checked
+<span class="inlineBlock"><div type="button"><input type="checkbox" {flagged}
  id="funcForm:flag:{number}_input" name="funcForm:flag:{number}_input">
 <span class="ui-button-text">フラグをつける</span></div>
 <div type="button"><input type="checkbox" {checked}
  id="funcForm:unread:{number}_input" name="funcForm:unread:{number}_input">
 <span class="ui-button-text">{label}</span></div></span></div>"""
 
-    def _detail(self, number: int) -> str:
-        """The detail as recorded from the real portal: a form of its own inside the dialog."""
-        notice = self.notices[number]
+    @staticmethod
+    def _detail(session: _Session) -> str:
+        """The open notice: a form of its own inside the dialog."""
+        notice = session.opened or FakeNotice("")
         rows = {
             "差出人": escape(notice.sender),
             "カテゴリ": escape(notice.category),
@@ -328,30 +346,33 @@ class FakePortal:
             for label, value in rows.items()
         )
         return f"""<form id="bsd00702:ch" method="post" action="{_NOTICES_PATH}">
-<input type="hidden" name="bsd00702:ch" value="bsd00702:ch">
-{_script_button("bsd00702:ch:j_idt470", "ui-button")}
+<input type="hidden" name="bsd00702:ch" value="bsd00702:ch">{_token(session)}
+{_script_button(NEXT_NOTICE, "ui-button")}
 <div id="bsd00702:ch:table"><table class="singleTable">{table}</table></div>
 {_script_button(SHOW_FILES, "添付資料を確認") if notice.attachments else ""}</form>"""
 
-    def _files(self, number: int) -> str:
-        """The files of a notice as recorded: a button that prepares each, and a hidden one."""
+    @staticmethod
+    def _files(session: _Session) -> str:
+        """The files of the open notice: a button that prepares each, and a hidden one."""
+        files = session.opened.attachments if session.opened else {}
         rows = "".join(
             f"""<div class="tableDownloadRow"><div class="fileListCell downLoadCellFilNm">
 {escape(name)}<span class="capacityUnitMargin">(</span>{len(content)}B)</div>
 <div class="fileListCell alignRight">{prepare_button(position)}</div></div>"""
-            for position, (name, content) in enumerate(self.notices[number].attachments.items())
+            for position, (name, content) in enumerate(files.items())
         )
         return f"""<form id="{_FILES_FORM}" method="post" action="{_NOTICES_PATH}">
-<input type="hidden" name="{_FILES_FORM}" value="{_FILES_FORM}">
+<input type="hidden" name="{_FILES_FORM}" value="{_FILES_FORM}">{_token(session)}
 <div class="fileListArea"><div class="fileList">{rows}</div></div></form>"""
 
-    def _file(self, notice: int, position: int) -> httpx2.Response:
-        name, content = list(self.notices[notice].attachments.items())[position]
+    @staticmethod
+    def _file(notice: FakeNotice, position: int) -> httpx2.Response:
+        name, content = list(notice.attachments.items())[position]
         return httpx2.Response(
             200,
             content=content,
             headers={
-                "content-type": "application/octet-stream",
+                "content-type": guess_type(name)[0] or "application/octet-stream",
                 "content-disposition": f"attachment; filename*=UTF-8''{quote(name)}",
             },
         )
@@ -359,6 +380,10 @@ class FakePortal:
     def _next(self) -> int:
         self._counter += 1
         return self._counter
+
+
+def _token(session: _Session) -> str:
+    return f'<input type="hidden" name="rx-token" value="{session.token}">'
 
 
 def expired_answer(*, partial: bool) -> httpx2.Response:
