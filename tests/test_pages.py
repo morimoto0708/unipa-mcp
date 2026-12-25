@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 from fake_portal import (
     REMINDER_BUTTON,
@@ -15,6 +17,7 @@ from notices_mcp.pages import (
     browser_fields,
     classify,
     form_state,
+    list_entries,
     list_tabs,
     login_form,
     menu_id,
@@ -287,6 +290,62 @@ def test_a_partial_answer_may_replace_the_whole_page_or_point_elsewhere() -> Non
     assert partial_redirect(moved) == "/uprx/a.xhtml?x=1&y=2"
     with pytest.raises(PageStructureError):
         apply_partial(PORTAL, _partial("<error><error-name>secret</error-name></error>"))
+
+
+def _entry(number: int, *, unread: bool, date: str = "2026/04/01") -> str:
+    base = f"funcForm:tabArea:1:j_idt295:{number}"
+    checked, label = ("checked", "既読にする") if unread else ("", "未読にする")
+    return f"""<div class="alignRight"><dl><i class="iconColorAttention
+ {"hiddenStyle" if number else ""}"></i><span class="keijiCategory">お知らせ(教務)</span>
+<a class="ui-commandlink" id="{base}:j_idt301" href="#"> 題名 {number} </a>{date}</dl>
+<span><div><input type="checkbox" name="{base}:j_idt318_input" checked>
+<span class="ui-button-text">フラグをつける</span></div>
+<div><input type="checkbox" name="{base}:j_idt319_input" {checked}>
+<span class="ui-button-text">{label}</span></div></span></div>"""
+
+
+def _entries(*rows: str) -> str:
+    row = '<div class="alignRight"><input type="checkbox" name="u" checked></div>'
+    return _list().replace(row, "".join(rows))
+
+
+def test_entries_are_read_from_their_own_row() -> None:
+    first, second = list_entries(_entries(_entry(0, unread=False), _entry(1, unread=True)))
+    assert (first.title, first.category, first.posted_on) == (
+        "題名 0",
+        "お知らせ(教務)",
+        date(2026, 4, 1),
+    )
+    assert (first.unread, first.attention) == (False, True)
+    assert (second.unread, second.attention) == (True, False)
+    link = "funcForm:tabArea:1:j_idt295:1:j_idt301"
+    assert second.open_fields == {
+        "javax.faces.source": link,
+        "javax.faces.partial.execute": link,
+        link: link,
+    }
+    toggle = "funcForm:tabArea:1:j_idt295:1:j_idt319"
+    assert second.unread_fields == {
+        "javax.faces.source": toggle,
+        "javax.faces.partial.execute": toggle,
+        "javax.faces.partial.render": "funcForm:tabArea",
+        "javax.faces.behavior.event": "change",
+        "javax.faces.partial.event": "change",
+        f"{toggle}_input": "on",
+    }
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _entry(0, unread=True, date="soon"),
+        _entry(0, unread=True).replace("既読にする", "他"),
+        _entry(0, unread=True).replace("ui-commandlink", "other"),
+    ],
+)
+def test_an_entry_that_cannot_be_read_is_an_unexpected_structure(row: str) -> None:
+    with pytest.raises(PageStructureError):
+        list_entries(_entries(row))
 
 
 def test_a_page_without_the_notice_tabs_is_an_unexpected_structure() -> None:

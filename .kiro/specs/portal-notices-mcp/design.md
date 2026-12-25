@@ -150,7 +150,7 @@ The pages after login have never been seen. This gate runs **before** `pages`, `
 **Procedure**
 - The Student runs `tools/portal_probe.py` on their own machine with their own credentials. It uses the real `Pacer` and `PortalSession`.
 - Raw pages stay in `probe-output/`, which is git-ignored. The probe prints a **redacted report**: tag structure, attribute names, and form field names, with all text and values replaced by their length and character type. Only this report is shared with an implementing agent.
-- The probe opens a notice only when the Student names one and confirms, because opening may mark it as read.
+- The probe opens a notice only when the Student names one and confirms, because opening may mark it as read. Its step `unread` proves the toggle on a notice that is already read, before the step `detail` opens an unread one.
 
 | Gate | Question | If yes | If no |
 |------|----------|--------|-------|

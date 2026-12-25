@@ -90,6 +90,10 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - Login, reminder, and the whole list took 9 requests and about 9 seconds. Without a login the list takes 4 requests. The answers of the list are 0.5 to 0.7 MB each; merging and reading one takes up to a second.
 - **Implications**: The list key gets the category as well. The 2 entries that still share a key are ambiguous and are always fetched, as designed. All notices stay on the portal for years, so the first archiving of old notices needs many calls.
 
+### How a notice is opened, from the structure of the list page
+- **Findings**: The link of an entry sends a partial request for itself only (`p` is its own ID, no `u`). The list page contains the empty dialogs 掲示内容 (`bsd00702:dialogPanel`) and ファイル一覧 (`pkx02201:dialogPanel`). The toggle sends its own component on `change` and updates `funcForm:tabArea`.
+- **Implications**: Expected, not yet observed: the detail arrives as an update of the first dialog, and attachments may need the second one. The probe step `attachment` handles a direct form post only and is adjusted after the step `detail`.
+
 ### Gate results
 | Gate | Result | Decision |
 |------|--------|----------|

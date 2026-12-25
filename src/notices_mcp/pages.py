@@ -7,13 +7,14 @@ quotes the page.
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date
 from enum import Enum
 from functools import lru_cache
 from html import unescape
 
 from bs4 import BeautifulSoup, Tag
 
-from notices_mcp.models import PageStructureError
+from notices_mcp.models import ListEntry, PageStructureError
 
 USER_ID_FIELD = "loginForm:userId"
 PASSWORD_FIELD = "loginForm:password"  # noqa: S105  the name of the field, not a password
@@ -36,6 +37,7 @@ _XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
 _UPDATE = re.compile(r'<update id="([^"]+)"><!\[CDATA\[(.*?)\]\]></update>', re.DOTALL)
 _EVAL = re.compile(r"<eval><!\[CDATA\[(.*?)\]\]></eval>", re.DOTALL)
 _REDIRECT = re.compile(r'<redirect url="([^"]+)"')
+_DATE = re.compile(r"(\d{4})/(\d{2})/(\d{2})")
 _MENU_ID = re.compile(r"'menuForm:mainMenu_menuid'\s*:\s*'([^']+)'")
 
 
@@ -170,6 +172,48 @@ def list_tabs(html: str) -> dict[str, ListTab]:
     return tabs
 
 
+def list_entries(html: str) -> tuple[ListEntry, ...]:
+    """The notices that the tab of all notices shows, each read from its own row."""
+    panels = _tab_panels(html)
+    if ALL_TAB not in panels:
+        raise PageStructureError("tab of all notices")
+    return tuple(
+        _list_entry(row) for row in panels[ALL_TAB].select("div.ui-scrollpanel > div.alignRight")
+    )
+
+
+def _list_entry(row: Tag) -> ListEntry:
+    link = _require(row, "dl a.ui-commandlink")
+    posted_on = _DATE.fullmatch(str(link.next_sibling or "").strip())
+    if posted_on is None:
+        raise PageStructureError("posting date of an entry")
+    attention = _require(row, "i.iconColorAttention").get("class") or ()
+    toggle, unread = _read_toggle(row)
+    return ListEntry(
+        title=" ".join(link.get_text().split()),
+        category=_require(row, ".keijiCategory").get_text(strip=True),
+        unread=unread,
+        attention="hiddenStyle" not in attention,
+        posted_on=date(*(int(part) for part in posted_on.groups())),
+        portal_id=None,
+        open_fields=_trigger(_attribute(link, "id"), execute=_attribute(link, "id")),
+        unread_fields={
+            **_event(toggle.removesuffix("_input"), "change"),
+            "javax.faces.partial.render": "funcForm:tabArea",
+            toggle: "on",
+        },
+    )
+
+
+def _read_toggle(row: Tag) -> tuple[str, bool]:
+    """The checkbox for the read state, told apart from the one for the flag by its label."""
+    for box in row.select('input[type="checkbox"][name]'):
+        label = box.parent.select_one(".ui-button-text") if box.parent else None
+        if label and label.get_text(strip=True) in ("既読にする", "未読にする"):
+            return _attribute(box, "name"), box.has_attr("checked")
+    raise PageStructureError("read state of an entry")
+
+
 def show_all(html: str) -> dict[str, str] | None:
     """The fields that make the list show all notices, or None if it already does."""
     panels = _tab_panels(html)
@@ -195,11 +239,8 @@ def open_all_tab(html: str) -> dict[str, str]:
     return {
         **browser_fields(html, "funcForm"),
         "funcForm:tabArea_activeIndex": index,
-        "javax.faces.source": "funcForm:tabArea",
-        "javax.faces.partial.execute": "funcForm:tabArea",
+        **_event("funcForm:tabArea", "tabChange"),
         "javax.faces.partial.render": "funcForm:tabArea",
-        "javax.faces.behavior.event": "tabChange",
-        "javax.faces.partial.event": "tabChange",
         "funcForm:tabArea_newTab": _attribute(panels[ALL_TAB], "id"),
         "funcForm:tabArea_tabindex": index,
     }
@@ -277,6 +318,16 @@ def _successful_controls(form: Tag) -> dict[str, str]:
         elif control.has_attr("checked"):
             fields[name] = str(control.get("value", "on"))
     return fields
+
+
+def _event(source: str, name: str) -> dict[str, str]:
+    """What PrimeFaces sends when something happens to a component, such as a changed value."""
+    return {
+        "javax.faces.source": source,
+        "javax.faces.partial.execute": source,
+        "javax.faces.behavior.event": name,
+        "javax.faces.partial.event": name,
+    }
 
 
 def _trigger(source: str, *, execute: str) -> dict[str, str]:

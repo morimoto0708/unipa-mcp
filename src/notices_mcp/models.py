@@ -83,6 +83,7 @@ class ListEntry:
     """One row of the portal's list. The form fields are valid only for the page they came from."""
 
     title: str
+    category: str
     unread: bool
     attention: bool
     posted_on: date | None

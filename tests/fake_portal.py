@@ -25,6 +25,7 @@ REMINDER_BUTTON = "funcForm:j_idt167"
 TRANSITION = "headerForm:j_idt109"
 SHOW_ALL = "funcForm:tabArea:1:j_idt414"
 _FIRST_ROWS = 15
+_DETAIL_PANEL = "bsd00702:dialogPanel"
 
 
 @dataclass
@@ -62,6 +63,8 @@ class FakePortal:
         self.password = PASSWORD
         self.maintenance = False
         self.partial_redirect = ""
+        self.opening_marks_as_read = True
+        self.unread_toggle_works = True
         self.page_type = "text/html"  # the real portal sometimes labels a page text/xml
         self.sessions_never_work = False
         self.unknown_page_after_login = False
@@ -149,9 +152,8 @@ class FakePortal:
                 return self._portal_page(session, self._notice_list(session))
             session.all_shown = session.all_tab_opened
             return self._partial(session)
-        if partial and fields.get("javax.faces.behavior.event") == "tabChange":
-            session.all_tab_opened = fields.get("funcForm:tabArea_tabindex") == "1"
-            return self._partial(session)
+        if partial:
+            return self._script_request(session, fields)
         if "headerForm:logo" in fields:
             return self._top_page(session)
         for name in fields:
@@ -190,16 +192,45 @@ class FakePortal:
         session.path = _TOP_PATH
         return self._portal_page(session, "<div id='portalCont'>marker-top</div>")
 
-    def _partial(self, session: _Session) -> httpx2.Response:
+    def _script_request(self, session: _Session, fields: Mapping[str, str]) -> httpx2.Response:
+        event = fields.get("javax.faces.behavior.event")
+        match fields.get("javax.faces.source", "").split(":"):
+            case ["funcForm", "tabArea"] if event == "tabChange":
+                session.all_tab_opened = fields.get("funcForm:tabArea_tabindex") == "1"
+            case ["funcForm", "unread", number] if event == "change":
+                if self.unread_toggle_works:
+                    checked = f"funcForm:unread:{number}_input" in fields
+                    self.notices[int(number)].unread = checked
+            case ["funcForm", "open", number]:
+                if self.opening_marks_as_read:
+                    self.notices[int(number)].unread = False
+                detail = f'<div id="{_DETAIL_PANEL}">{self._detail(int(number))}</div>'
+                return self._partial(session, {_DETAIL_PANEL: detail})
+            case _:
+                pass
+        return self._partial(session)
+
+    def _partial(
+        self, session: _Session, parts: Mapping[str, str] | None = None
+    ) -> httpx2.Response:
         """Answer a script: only the parts that changed, in the format of JavaServer Faces."""
         if self.partial_redirect:
             changes = f'<redirect url="{self.partial_redirect}"></redirect>'
         else:
             session.token = self._next()
             form = f"""<form id="funcForm" method="post" action="{session.path}">
-<input type="hidden" name="rx-token" value="{session.token}">{self._notice_list(session)}</form>"""
-            changes = f"""<changes><update id="funcForm"><![CDATA[{form}]]></update>
-<update id="j_id1:javax.faces.ViewState:0"><![CDATA[view-{session.token}]]></update></changes>"""
+{self._notice_list(session)}</form>"""
+            tokens = f'<input type="hidden" name="rx-token" value="{session.token}">'
+            updates = "".join(
+                f'<update id="{target}"><![CDATA[{content}]]></update>'
+                for target, content in {
+                    "headerForm:j_id16": tokens,
+                    **(parts or {"funcForm": form}),
+                }.items()
+            )
+            view_state = f"<![CDATA[view-{session.token}]]>"
+            changes = f"""<changes>{updates}
+<update id="j_id1:javax.faces.ViewState:0">{view_state}</update></changes>"""
         text = f"""<?xml version='1.0' encoding='UTF-8'?>
 <partial-response>{changes}</partial-response>"""
         return httpx2.Response(200, text=text, headers={"content-type": "text/xml"})
@@ -220,7 +251,8 @@ class FakePortal:
 <input type="hidden" name="rx-loginType" value="">
 <input type="hidden" name="javax.faces.ViewState" value="view-{session.token}"></form>
 <nav id="mainMenu">{item if menu else ""}</nav>
-<form id="funcForm" method="post" action="{session.path}">{content}</form>""")
+<form id="funcForm" method="post" action="{session.path}">{content}</form>
+<div id="bsd00702:dialog"><span>掲示内容</span><div id="bsd00702:dialogPanel"></div></div>""")
 
     def _notice_list(self, session: _Session) -> str:
         """The list as recorded from the real portal, with three of its tabs."""
@@ -247,7 +279,7 @@ class FakePortal:
     @staticmethod
     def _row(number: int, notice: FakeNotice) -> str:
         hidden = "" if notice.attention else "hiddenStyle"
-        checked = "checked" if notice.unread else ""
+        checked, label = ("checked", "既読にする") if notice.unread else ("", "未読にする")
         target = f"funcForm:open:{number}"
         return f"""<div class="alignRight"><dl class="keiji" id="keiji">
 <i class="iconColorAttention {hidden}"></i><span class="keijiCategory">{notice.category}</span>
@@ -255,14 +287,19 @@ class FakePortal:
  onclick="PrimeFaces.ab({{s:&quot;{target}&quot;,p:&quot;{target}&quot;}});return false;"
 >{escape(notice.title)}</a> {notice.posted_on}</dl>
 <span class="inlineBlock"><div type="button"><input type="checkbox" checked
- id="funcForm:flag:{number}_input" name="funcForm:flag:{number}_input"></div>
+ id="funcForm:flag:{number}_input" name="funcForm:flag:{number}_input">
+<span class="ui-button-text">フラグをつける</span></div>
 <div type="button"><input type="checkbox" {checked}
- id="funcForm:unread:{number}_input" name="funcForm:unread:{number}_input"></div></span></div>"""
+ id="funcForm:unread:{number}_input" name="funcForm:unread:{number}_input">
+<span class="ui-button-text">{label}</span></div></span></div>"""
 
     def _detail(self, number: int) -> str:
         notice = self.notices[number]
         files = "".join(
-            f'<a id="funcForm:file:{number}:{position}">{escape(name)}</a>({len(content)}B)<br>'
+            f"""<a id="funcForm:file:{number}:{position}" href="#"
+ onclick="PrimeFaces.addSubmitParam('funcForm',{{'funcForm:file:{number}:{position}':
+'funcForm:file:{number}:{position}'}}).submit('funcForm');return false;">{escape(name)}</a>
+({len(content)}B)<br>"""
             for position, (name, content) in enumerate(notice.attachments.items())
         )
         rows = {

@@ -1,4 +1,5 @@
 import stat
+from collections.abc import Sequence
 from pathlib import Path
 
 import httpx2
@@ -9,11 +10,13 @@ from portal_probe import (
     UnsafeReportError,
     check_report,
     describe_page,
-    probe_list,
+    run_probe,
     shape,
 )
 from pydantic import SecretStr
 from support import FakeClock
+
+from notices_mcp.models import ListEntry
 
 NOTICES = [
     FakeNotice("marker-title 山田太郎さんの呼び出し 1234567", attachments={"marker.pdf": b"x"}),
@@ -21,8 +24,34 @@ NOTICES = [
 ]
 
 
-def run(portal: FakePortal, output: Path, password: str = PASSWORD) -> ProbeResult:
-    return probe_list(
+class Visitor:
+    """Stands in for the Student at the terminal."""
+
+    def __init__(self, title: str = "", *answers: bool) -> None:
+        self.title = title
+        self.answers = list(answers)
+        self.offered: list[str] = []
+        self.questions: list[str] = []
+
+    def choose(self, entries: Sequence[ListEntry]) -> ListEntry | None:
+        self.offered = [entry.title for entry in entries]
+        return next((entry for entry in entries if entry.title == self.title), None)
+
+    def confirm(self, question: str) -> bool:
+        self.questions.append(question)
+        return self.answers.pop(0) if self.answers else False
+
+
+def run(
+    portal: FakePortal,
+    output: Path,
+    password: str = PASSWORD,
+    step: str = "list",
+    visitor: Visitor | None = None,
+) -> ProbeResult:
+    return run_probe(
+        step,
+        visitor or Visitor(),
         BASE_URL,
         SecretStr(USER_ID),
         SecretStr(password),
@@ -199,3 +228,163 @@ def test_a_report_with_leftover_text_is_refused(text: str) -> None:
     with pytest.raises(UnsafeReportError) as caught:
         check_report(f"div {text}", secrets=["marker-user"])
     assert text not in str(caught.value)
+
+
+# --- Steps that touch a notice --------------------------------------------------------------
+
+
+def _notices() -> list[FakeNotice]:
+    return [
+        FakeNotice("marker-read", unread=False),
+        FakeNotice("marker-unread", attachments={"marker.pdf": b"marker-content" * 100}),
+        *(FakeNotice(f"n{number}", unread=number % 2 == 0) for number in range(20)),
+        FakeNotice("twin"),
+        FakeNotice("twin"),
+    ]
+
+
+def _states(portal: FakePortal) -> list[bool]:
+    return [notice.unread for notice in portal.notices]
+
+
+def _sources(portal: FakePortal, part: str) -> list[str]:
+    sources = [request.fields.get("javax.faces.source", "") for request in portal.requests]
+    return [source for source in sources if part in source]
+
+
+def test_the_unread_step_marks_a_read_notice_as_unread_and_back(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+    before = _states(portal)
+    visitor = Visitor("marker-read", True)
+    result = run(portal, tmp_path / "out", step="unread", visitor=visitor)
+    assert result.problem is None
+    assert "marker-unread" not in visitor.offered  # only read notices are offered
+    assert _states(portal) == before
+    assert len(_sources(portal, ":unread:0")) == 2
+    assert not _sources(portal, ":open:")
+    report = result.report.read_text()
+    assert "marked as unread: yes" in report
+    assert "marked as read again: yes" in report
+    assert "marker" not in report
+
+
+def test_the_unread_step_tells_if_the_toggle_has_no_effect(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+    portal.unread_toggle_works = False
+    result = run(portal, tmp_path / "out", step="unread", visitor=Visitor("marker-read", True))
+    assert "toggle" in (result.problem or "")
+    assert len(_sources(portal, ":unread:")) == 1
+
+
+@pytest.mark.parametrize("step", ["unread", "detail", "attachment"])
+def test_nothing_is_touched_without_a_choice_and_a_confirmation(step: str, tmp_path: Path) -> None:
+    for visitor in (Visitor("marker-read", False), Visitor("not there", True)):
+        portal = FakePortal(_notices())
+        before = _states(portal)
+        assert run(portal, tmp_path / "out", step=step, visitor=visitor).problem == "cancelled"
+        assert _states(portal) == before
+        assert not _sources(portal, ":open:") + _sources(portal, ":unread:")
+
+
+def test_the_detail_step_reports_the_detail_and_restores_the_unread_state(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+    before = _states(portal)
+    visitor = Visitor("marker-unread", True)
+    result = run(portal, tmp_path / "out", step="detail", visitor=visitor)
+    assert result.problem is None
+    assert "twin" not in visitor.offered  # these two could be mistaken for each other
+    assert _states(portal) == before
+    assert len(_sources(portal, ":open:")) == 1
+    report = result.report.read_text()
+    assert "unread before: yes, after opening: no, after restoring: yes" in report
+    assert "table.singleTable" in report
+    assert "差出人" in report
+    assert "marker" not in report
+    assert "div.alignRight" not in report  # the list has its own step
+
+
+def test_a_notice_that_stays_unread_or_was_read_is_not_toggled(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+    portal.opening_marks_as_read = False
+    result = run(portal, tmp_path / "out", step="detail", visitor=Visitor("marker-unread", True))
+    assert result.problem is None
+    assert "unread before: yes, after opening: yes" in result.report.read_text()
+    portal.opening_marks_as_read = True
+    result = run(portal, tmp_path / "out", step="detail", visitor=Visitor("marker-read", True))
+    assert result.problem is None
+    assert "unread before: no, after opening: no" in result.report.read_text()
+    assert not _sources(portal, ":unread:")
+
+
+def test_a_notice_that_cannot_be_restored_is_reported(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+    portal.unread_toggle_works = False
+    result = run(portal, tmp_path / "out", step="detail", visitor=Visitor("marker-unread", True))
+    assert "now marked as read" in (result.problem or "")
+
+
+def test_the_attachment_step_receives_a_file_without_keeping_it(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+    before = _states(portal)
+    visitor = Visitor("marker-unread", True, True)
+    result = run(portal, tmp_path / "out", step="attachment", visitor=visitor)
+    assert result.problem is None
+    assert "marker.pdf" in visitor.questions[1]
+    assert _states(portal) == before
+    report = result.report.read_text()
+    assert "file received: 1,400 bytes, announced size matches: yes" in report
+    assert "disposition: filename*" in report
+    assert "marker" not in report
+    for file in (tmp_path / "out").iterdir():
+        assert "marker-content" not in file.read_text()
+
+
+def test_a_declined_or_missing_attachment_is_not_fetched(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+    before = _states(portal)
+    for title, answers in (("marker-unread", (True, False)), ("marker-read", (True, True))):
+        visitor = Visitor(title, *answers)
+        result = run(portal, tmp_path / "out", step="attachment", visitor=visitor)
+        assert "attachment" in (result.problem or "")
+    assert _states(portal) == before
+    assert not [r for r in portal.requests if any(":file:" in name for name in r.fields)]
+
+
+def test_a_failure_after_opening_still_restores_the_unread_state(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+    before = _states(portal)
+
+    def fail(request: httpx2.Request) -> None:
+        if b"%3Afile%3A" in request.content:
+            portal.fail_next_with = httpx2.ConnectError("marker")
+
+    portal.before_answer = fail
+    visitor = Visitor("marker-unread", True, True)
+    result = run(portal, tmp_path / "out", step="attachment", visitor=visitor)
+    assert "portal_unavailable" in (result.problem or "")
+    assert _states(portal) == before
+
+
+def test_an_unconfirmed_read_state_is_reported(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+
+    def go_down(request: httpx2.Request) -> None:
+        if b"source=funcForm%3Aopen" in request.content:
+            portal.before_answer = lambda _: setattr(portal, "maintenance", True)
+
+    portal.before_answer = go_down
+    result = run(portal, tmp_path / "out", step="detail", visitor=Visitor("marker-unread", True))
+    assert "check it in the browser" in (result.problem or "")
+
+
+def test_the_expired_step_shows_the_answers_to_a_discarded_session(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+    before = _states(portal)
+    result = run(portal, tmp_path / "out", step="expired")
+    assert result.problem is None
+    report = result.report.read_text()
+    assert "page request: recognized as expired" in report
+    assert "script request: recognized as expired" in report
+    assert "form[" in report
+    assert portal.login_attempts == 2
+    assert _states(portal) == before
