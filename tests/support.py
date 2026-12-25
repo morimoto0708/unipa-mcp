@@ -10,9 +10,9 @@ from pydantic import SecretStr
 
 from notices_mcp.archive import Archive, Limits
 from notices_mcp.board import NoticeBoard, UnreadMode
-from notices_mcp.models import JST, CallContext, Deadline, StateStore
+from notices_mcp.models import JST, CallContext, Deadline, ErrorCode, StateStore
 from notices_mcp.pacer import Pacer
-from notices_mcp.service import NoticeService
+from notices_mcp.service import ListQuery, NoticeResult, NoticeService
 from notices_mcp.session import PortalSession
 
 
@@ -127,3 +127,22 @@ def run[B: Bench](bench: B, scenario: Callable[[B], Awaitable[None]]) -> None:
             await scenario(bench)
 
     asyncio.run(main())
+
+
+async def listed(desk: Desk) -> list[str]:
+    """The identifiers of a new list."""
+    return [notice.id for notice in (await desk.service.list_notices(ListQuery())).notices]
+
+
+def texts(result: NoticeResult) -> list[str]:
+    return [notice.content.body_text for notice in result.notices]
+
+
+def failures(result: NoticeResult) -> list[tuple[str, ErrorCode]]:
+    return [(failure.id, failure.code) for failure in result.failures]
+
+
+def opened(portal: FakePortal) -> list[str]:
+    """The entries of the list that were opened, in order."""
+    names = [request.fields.get("javax.faces.source", "") for request in portal.requests]
+    return [name for name in names if name.startswith("funcForm:open:")]

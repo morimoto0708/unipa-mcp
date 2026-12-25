@@ -349,6 +349,10 @@ class AttachmentTooLarge(NoticesError):
     code = ErrorCode.ATTACHMENT_TOO_LARGE_TO_RELAY
 
 
+class NoLongerPosted(NoticesError):
+    code = ErrorCode.NO_LONGER_POSTED
+
+
 class IdentityMismatch(NoticesError):
     """The portal opened another notice, of which `affected` are the listed ones it could be."""
 

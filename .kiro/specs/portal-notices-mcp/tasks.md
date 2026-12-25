@@ -176,7 +176,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 3.5_
   - _Boundary: NoticeService_
   - _Requirements: 3.1, 3.2, 3.4, 3.9, 3.10, 3.11, 5.4, 6.5, 6.6, 8.7_
-- [ ] 4.3 Fetch notices from the portal
+- [x] 4.3 Fetch notices from the portal
   - Fetch from a list obtained in the same call when a notice is not archived, not complete, ambiguous, or forced, and archive the result
   - Withhold content whose title does not match the entry, and return archived content with the reason when a forced fetch fails
   - Handle notices that are already read in this task; unread notices stay protected until 4.4
@@ -291,6 +291,8 @@ The name and address of the university stay in git-ignored files. They must not 
 - Opening `Archive` empties `staging/`, so only one process may open it; `clear-login-stop` (5.4) must not run it beside a running server without care for that.
 - After fetching an ambiguous notice, call `Archive.settle`; `alone` is false while another entry of the list has the same key.
 - `NoticeBoard.open` marks an unread notice as read even if it raises; always call `restore_unread` afterwards, and for `IdentityMismatch` also for its `affected` entries.
+- After a file could not be downloaded, the portal has left the page of the notice: `NoticeBoard` raises `SessionExpired` until `fetch_list` is called again.
+- Different notices with one key stay ambiguous, so every fetch of them settles by content. While nothing can be archived, `NoticeService` compares with the content it keeps in memory, otherwise two notices could get one identifier.
 - The test helpers `Bench` and `run` are in `tests/support.py`.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

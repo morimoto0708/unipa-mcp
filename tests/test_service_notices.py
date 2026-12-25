@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 from fake_portal import FakeNotice, FakePortal
-from support import Desk
+from support import Desk, failures
 
 from notices_mcp.archive import VersionDraft, new_attachment_id
 from notices_mcp.models import (
@@ -20,7 +20,6 @@ from notices_mcp.models import (
 from notices_mcp.service import (
     ListQuery,
     NoticeQuery,
-    NoticeResult,
     PortalStatus,
     Source,
 )
@@ -47,10 +46,6 @@ def archived(desk: Desk, *versions: VersionContent) -> tuple[str, list[datetime]
         times.append(desk.clock.now())
         desk.archive.save_version(record.id, VersionDraft(version, "", True, times[-1]))
     return record.id, times
-
-
-def failures(result: NoticeResult) -> list[tuple[str, ErrorCode]]:
-    return [(failure.id, failure.code) for failure in result.failures]
 
 
 # --- From the archive ----------------------------------------------------------------------
