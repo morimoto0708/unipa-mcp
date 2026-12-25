@@ -26,7 +26,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Requirements: 1.1, 9.3, 10.2, 10.3, 10.4_
 
 - [ ] 2. Portal access and verification against the real portal
-- [ ] 2.1 (P) Enforce the three access limits in one place
+- [x] 2.1 (P) Enforce the three access limits in one place
   - Admit one tool call at a time, wait out the call and request intervals, and count every request in a rolling hour that survives a restart
   - Give up with a distinct result when the wait would pass the deadline or the hourly limit is reached, including when access is available again
   - Done when tests with a fake clock show the spacing, the limit, and the limit after a restart
