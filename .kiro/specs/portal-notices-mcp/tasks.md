@@ -117,7 +117,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 2.9_
   - _Boundary: Pages_
   - _Requirements: 3.2, 3.3, 3.9_
-- [ ] 3.3 (P) Match list entries to known notices and compare contents
+- [x] 3.3 (P) Match list entries to known notices and compare contents
   - Give a certain match only for exactly one entry and one still-posted notice with the same key; treat every other shared key as ambiguous
   - Compare content by hashes, and use the displayed file information when an attachment has no content hash
   - Done when tests cover duplicate titles, a notice that reappears, changed tokens and order, and a changed attachment with unchanged text
