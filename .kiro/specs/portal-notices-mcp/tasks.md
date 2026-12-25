@@ -18,7 +18,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Include the state contract that the pacer and the session use, with an in-memory version for tests
   - Done when strict type checking passes and every error code in the design exists exactly once
   - _Requirements: 3.10, 9.7_
-- [ ] 1.3 Load and validate settings
+- [x] 1.3 Load and validate settings
   - Read secrets from files and all other settings from the environment, with the defaults and rules in the design
   - Report every missing or invalid setting by name without its value
   - Done when tests show a valid start, a refusal for each invalid setting including a missing access token, and no secret value in any message
