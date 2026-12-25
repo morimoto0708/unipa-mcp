@@ -2,7 +2,7 @@
 
 services:
   uniparx-mcp:
-    image: universal-passport-mcp
+    image: uniparx-mcp
     pull_policy: never # no registry has it: build or load the image first, see README.md
     restart: unless-stopped
     stop_grace_period: 75s

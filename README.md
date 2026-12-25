@@ -26,13 +26,13 @@ Docker Composeが使えるLinuxサーバー（ARM64またはx86-64）、ドメ�
 プロジェクトのディレクトリで実行します。
 
 ```sh
-docker build -t universal-passport-mcp .
+docker build -t uniparx-mcp .
 ```
 
 サーバーの動作に必要なのは、このイメージと[docker-compose.yml](docker-compose.yml)だけです。同じ種類のプロセッサを積んだ別のマシンで動かすときは、イメージを転送し、`docker-compose.yml`もコピーします。
 
 ```sh
-docker save universal-passport-mcp | ssh SERVER docker load
+docker save uniparx-mcp | ssh SERVER docker load
 ```
 
 ### 2. 起動

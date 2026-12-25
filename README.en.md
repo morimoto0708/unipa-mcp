@@ -26,13 +26,13 @@ You need a Linux server (ARM64 or x86-64) with Docker Compose, a domain name, an
 In the directory of the project:
 
 ```sh
-docker build -t universal-passport-mcp .
+docker build -t uniparx-mcp .
 ```
 
 The server itself needs only this image and [docker-compose.yml](docker-compose.yml). To run it on another machine with the same kind of processor, transfer the image, and copy `docker-compose.yml` there:
 
 ```sh
-docker save universal-passport-mcp | ssh SERVER docker load
+docker save uniparx-mcp | ssh SERVER docker load
 ```
 
 ### 2. Start
