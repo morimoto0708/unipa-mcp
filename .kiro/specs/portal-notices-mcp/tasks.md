@@ -251,7 +251,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Boundary: App, Config, Deployment, README_
   - _Requirements: 10.2, 10.6, 10.10_
 
-- [ ] 5.8 Start from the image and the Compose file alone
+- [x] 5.8 Start from the image and the Compose file alone
   - Added at the request of the Student after the first real use: the setup had too many manual steps
   - Take the portal address and the credentials from `.env` or the Compose file, and mount one directory for the archive and one for the configuration
   - Create the settings file and the access token at the first start, and leave root after taking over the new directories

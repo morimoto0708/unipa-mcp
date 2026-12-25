@@ -174,6 +174,13 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - **Requests**: 53 in 14 minutes for one login, at least two lists, and three notices with their attachments, of 200 allowed in an hour.
 - **Still open for 6.5**: the list date against the posting period, and claude.ai with HTTPS.
 
+### First start from the image and the Compose file (5.8), 2026-12-25
+- **Setup**: the Student built the image and started it in a new directory of the ARM64 machine with only `docker-compose.yml` and `.env`.
+- **Files**: the first start created `config.toml` and `mcp_token` with mode 0600; `data` and `config` belonged to user 10001 with mode 0700.
+- **Rights**: process 1 ran with user 10001 for all four user IDs and without effective capabilities, so `leave_root` works with only `CHOWN`, `SETGID`, and `SETUID`. `clear-login-stop` through `docker compose exec` worked as well.
+- **Restart**: the token stayed the same.
+- **Still open**: a tool call to the portal with this installation, and the README section with invented notices in its new form.
+
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
 - **Findings**: Nothing usable; results were about other products.
