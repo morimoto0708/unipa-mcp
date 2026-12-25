@@ -195,3 +195,4 @@ Terms used in this document:
 7. The Notices MCP Server shall let the Administrator check whether it is running without exposing notice information.
 8. The Notices MCP Server shall be delivered with instructions that cover setup, HTTPS exposure, registration as a Claude connector, backup of the archive, resolving a capacity alert, and resuming after rejected credentials.
 9. The Notices MCP Server shall support the target portal and shall not claim support for other universities until they have been checked from the release candidate onward.
+10. Where a public path is configured, the Notices MCP Server shall accept requests under that path, whether or not the reverse proxy outside the container removes the path.

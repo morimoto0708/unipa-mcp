@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import logging
+import warnings
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -177,6 +178,33 @@ def test_the_health_check_needs_no_token_and_tells_nothing(tmp_path: Path) -> No
     assert portal.requests == []
 
 
+def test_behind_a_path_it_does_not_matter_whether_the_proxy_removes_it(tmp_path: Path) -> None:
+    async def scenario(client: httpx2.AsyncClient) -> None:
+        for path, status in (
+            ("/apps/notices/mcp", 200),
+            ("/mcp", 200),
+            ("/apps/noticesx/mcp", 404),
+            ("/apps/notices/apps/notices/mcp", 404),
+            ("/apps/notices", 404),
+            ("/other/mcp", 404),
+        ):
+            assert (path, (await call(client, path=path)).status_code) == (path, status)
+            assert (await call(client, path=path, headers={})).status_code == 401
+        for path in ("/healthz", "/apps/notices/healthz"):
+            assert (await client.get(path)).json() == {"status": "ok"}
+
+    serve(tmp_path, FakePortal(), scenario, public_path="/apps/notices")
+
+
+def test_a_wrong_address_is_not_redirected(tmp_path: Path) -> None:
+    """A redirect would lead to an address without HTTPS, as the proxy hides the real one."""
+
+    async def scenario(client: httpx2.AsyncClient) -> None:
+        assert (await call(client, path="/mcp/")).status_code == 404
+
+    serve(tmp_path, FakePortal(), scenario)
+
+
 def test_the_settings_reach_the_tools(tmp_path: Path) -> None:
     portal = FakePortal([FakeNotice("a", attachments={"x": b"12345"})])
 
@@ -228,6 +256,37 @@ class RealWait(FakeClock):
         await asyncio.sleep(0.02)
 
 
+def test_a_stop_ends_a_running_download(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a", attachments={"x": b"1"})])
+    answer = portal.transport()
+    receiving = asyncio.Event()
+
+    class Endless(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            if b"%3Aj_idt532=" in request.content:
+                receiving.set()
+                await asyncio.Event().wait()
+            return await answer.handle_async_request(request)
+
+    async def main() -> None:
+        clock = FakeClock()
+        with open_archive(settings(tmp_path), clock) as archive:
+            app = create_app(settings(tmp_path), archive, clock=clock, transport=Endless())
+            client = httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app), base_url="http://127.0.0.1:8000"
+            )
+            async with asyncio.timeout(10), running(app), client:
+                answer = (await call(client)).json()["result"]["content"][1]["text"]
+                [notice] = json.loads(answer)["external_data"]
+                fetching = asyncio.create_task(call(client, "get_notices", {"ids": [notice["id"]]}))
+                await receiving.wait()
+                app.stop()
+                assert "not_completed" in (await fetching).text
+
+    asyncio.run(main())
+    assert portal.notices[0].unread
+
+
 def test_the_stop_waits_until_opened_notices_are_unread_again(tmp_path: Path) -> None:
     portal = FakePortal([FakeNotice("a"), FakeNotice("b"), FakeNotice("c")])
     calls: list[asyncio.Task[httpx2.Response]] = []
@@ -258,6 +317,7 @@ def log() -> Generator[io.StringIO]:
     configure_logging(stream)
     yield stream
     root.handlers[:], root.level = before
+    logging.captureWarnings(False)
     for name, level in levels.items():
         logging.getLogger(name).setLevel(level)
 
@@ -289,6 +349,16 @@ def test_libraries_cannot_write_messages_of_exceptions(log: io.StringIO) -> None
     assert "ValueError" in log.getvalue()
     assert "handler for %r failed" in log.getvalue()
     assert "HTTP Request" not in log.getvalue()
+
+
+def test_a_warning_shows_only_its_kind_and_place(log: io.StringIO) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("always")
+        logging.captureWarnings(True)
+        warnings.warn("marker: text", UserWarning, stacklevel=1)
+    assert "test_app.py" in log.getvalue()
+    assert "UserWarning" in log.getvalue()
+    assert "marker" not in log.getvalue()
 
 
 def test_a_library_that_formats_early_shows_only_the_first_line() -> None:

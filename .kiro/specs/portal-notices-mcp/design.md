@@ -201,10 +201,11 @@ sequenceDiagram
 Key decisions:
 - **Fresh list first.** Element IDs follow display order, so a notice is opened only from a list fetched in the same call. After opening, the title on the detail page must equal the title of the list entry; otherwise the content is discarded with `identity_mismatch`.
 - **Restore is never skipped.** The portal work runs in a task owned by the server, not by the request, so a cancelled call or a disconnect does not stop it before restoration. It is still bounded by the call's deadline.
-- **Restore journal.** An entry is written before opening an unread notice and removed after the state is confirmed. Leftover entries are handled at startup, which covers a crash because the container restarts by itself, and first in every later portal call. This is the only portal access that no tool call asked for, and it obeys the same limits.
-- **One restoration for the whole call.** All opened notices are restored together at the end, from one fresh list, because each fresh list costs up to four requests. The list is then fetched once more to confirm them. A notice that is not unread again is reported as `unread_not_restored`, also by `list_notices`.
+- **Restore journal.** An entry is written before opening an unread notice and removed as soon as the portal shows it as unread. From then on the server does not touch it again, because a notice that is read later was read by the Student. Leftover entries are handled at startup, which covers a crash because the container restarts by itself, and in every later portal call: after the check of the list, or at the end of a call that fetches. This is the only portal access that no tool call asked for, and it obeys the same limits.
+- **One restoration for the whole call.** All opened notices are restored together at the end, from one fresh list, because each fresh list costs up to four requests. The list is then fetched once more; if it shows one of them as read, its entry comes back. A failure of one notice does not keep the others from being restored, and one that failed before comes last. After the second failure of this kind the restoration ends, so that it cannot use up the hourly limit; the next call goes on with it. The work of a call never waits for what an earlier call left. A notice that is not unread again is reported as `unread_not_restored`, also by `list_notices`.
 - **Like notices after a crash.** The journal holds the list key, the position among the entries with that key, and their number. If the number is the same after the restart, exactly the opened notice is restored. If like notices came or went, nobody can tell which one it was. Then nothing is changed, the notice is reported once, and the entry is removed. If one left and another came, so that the number is the same, the wrong one could be restored; this is accepted as very unlikely.
-- **Reserve.** Before each opening or download, `NoticeService` checks that enough of the hourly limit and of the time remains for restoration and confirmation. If not, it starts nothing new. The reserve is two lists of four requests and one request per opened notice, and in time also a new login, because a download that is cut off loses the session. Seconds per request are measured with the list of the same call. Notices that were read before need no reserve.
+- **A list that changes during a call.** After `identity_mismatch` the list is fetched again before the next notice is opened. If the notice that was opened by mistake has a new list key, this list, or that of the restoration, shows it, and it is restored like the others. If it cannot be told from others, or the earlier list was incomplete, nothing is changed and it is reported.
+- **Reserve.** Before each opening, download, or repeated list, `NoticeService` checks that enough of the hourly limit and of the time remains for restoration and confirmation. If not, it starts nothing new. The reserve is two lists of four requests, one request per opened notice, and six for a lost session: the one that shows the loss, the login, and a survey reminder. Seconds per request are measured with the list of the same call. Notices that were read before need no reserve.
 - With `UNAVAILABLE`, unread notices are not opened.
 - `get_attachment` for an attachment that is not archived uses this same flow, because it has to open the notice.
 
@@ -289,6 +290,7 @@ flowchart TD
 | 9.6, 9.7 | Separate content and alerts | Tools | Response envelope | |
 | 10.1, 10.5, 10.6 | Container | Dockerfile, Compose | Deployment | |
 | 10.7 | Health check | App | `GET /healthz` | |
+| 10.10 | Public path | App, Config | `PUBLIC_PATH` | |
 | 10.8, 10.9 | Instructions, supported site | README | Deployment | |
 
 ## Components and Interfaces
@@ -317,10 +319,11 @@ Signatures below are contracts. Domain types are frozen dataclasses in `models.p
 | `PORTAL_BASE_URL` | required | `https` only; ends with `/uprx/` for the target portal |
 | `PORTAL_USER_ID_FILE`, `PORTAL_PASSWORD_FILE`, `MCP_TOKEN_FILE` | `/run/secrets/portal_user_id`, `portal_password`, `mcp_token` | Must exist and not be empty; token at least 32 characters |
 | `PUBLIC_HOST` | empty | Host name accepted besides `localhost` and `127.0.0.1` |
+| `PUBLIC_PATH` | empty | Path in front of `/mcp` at the reverse proxy, such as `/notices`; starts with a slash and does not end with one |
 | `ARCHIVE_DIR` | `/data` | Must be writable |
 | `CALL_INTERVAL_SECONDS` | 10 | 0 or more |
 | `REQUEST_INTERVAL_SECONDS` | 1 | 0 or more |
-| `REQUESTS_PER_HOUR` | 200 | 20 or more, so that one login and one fetch always fit |
+| `REQUESTS_PER_HOUR` | 200 | 30 or more, so that one login, one fetch, and its reserve always fit |
 | `RESPONSE_TIME_SECONDS` | 60 | 30 to 230; claude.ai stops waiting at 240 |
 | `MAX_TEXT_CHARS` | 100000 | 10000 or more; claude.ai accepts about 150,000 per result |
 | `MAX_BINARY_BYTES` | 5000000 | 1 or more; adjusted by G10 |
@@ -416,7 +419,7 @@ class NoticeBoard:
 - Every request that sends `funcForm` from the list carries `pages.browser_fields`. The checkboxes of the list hold the read state of each notice, and in a form a missing one means switched off.
 - `open`, `download`, and `restore_unread` work with the entries of the latest `fetch_list`. If the page is newer, an entry is found again by its list key and its place among entries with the same key; if their number has changed, it is `identity_unconfirmed`.
 - `restore_unread` fetches a fresh list first if a notice was opened since the last one, because the toggle is proven only from there. One fresh list serves all restorations of a call. The answer to the toggle shows the new state; without it the call raises `UnreadNotRestored`.
-- If the detail has another title, `open` raises `IdentityMismatch` with the listed notices it may have opened instead, so that `NoticeService` can restore them too.
+- If the detail has another title, `open` raises `IdentityMismatch` with that title and the listed notices it may have opened instead, so that `NoticeService` can restore them too.
 - For a leftover journal entry, `NoticeService` passes the entry with `unread=True`, since the journal proves the earlier state.
 - Allowed portal writes are login and `restore_unread`. `NoticeBoard` has no other state-changing operation, and `restore_unread` is refused for a notice that was read before the call.
 
@@ -425,15 +428,18 @@ class NoticeBoard:
 #### Matching
 
 ```python
-def match(entries: Sequence[ListEntry], records: Sequence[CatalogRecord]) -> list[Match]: ...
+def match(entries: Sequence[ListEntry], records: Sequence[CatalogRecord], *,
+          complete: bool = True) -> list[Match]: ...
 def same_content(old: VersionContent, new: VersionContent) -> bool: ...
+def surely_same(old: VersionContent, new: VersionContent) -> bool: ...   # for ambiguous entries
 ```
 - **List key**: the permanent ID if G4 finds one, otherwise the normalized title, posting date, and category. G4 found no permanent ID. The category was added after G5, because 6 of 89 entries shared title and date, but only 2 shared all three.
 - `match` returns `Certain(record)` only if exactly one entry and exactly one record share the key and that record was still posted at the last complete check. It returns `Unseen` if exactly one entry and no record have the key, and `Ambiguous(candidates)` in every other case, including a notice that reappears after removal and several new entries with one key (then without candidates).
-- An ambiguous entry is always fetched. If its content equals a candidate, it **is** that record. Otherwise it is registered as a separate notice, because an update and a different notice with the same title cannot be told apart.
+- On an incomplete list every entry is `Ambiguous`, because the hidden part could hold a like notice. Such a list leaves the known notices as they are, unless it shows several entries with one key.
+- An ambiguous entry is always fetched. If its content equals a candidate (`surely_same`), it **is** that record. A file whose hash is known on only one side does not count as equal here. Otherwise it is registered as a separate notice, because an update and a different notice with the same title cannot be told apart.
 - Until then an ambiguous entry has a provisional identifier (`p-…`) that is valid only in memory. The response to `get_notices` returns the permanent `id` together with `requested_id`.
 - `same_content` compares SHA-256 hashes: one over the normalized title, body text, sender, category, and period, and one per attachment. If either side of an attachment has no content hash, its file name and displayed size are compared instead. Tokens, element IDs, and raw HTML are not part of any hash.
-- Known limits: if a notice's title, posting date, or category itself changes, it appears as a new notice, and the old one as no longer posted.
+- Known limits: two notices that share title, date, category, text, and the names and sizes of their files cannot be told apart if the content of these files is known for neither. If a notice's title, posting date, or category itself changes, it appears as a new notice, and the old one as no longer posted.
 
 #### Archive
 
@@ -464,7 +470,7 @@ class Archive:
     def journal_remove(self, notice_id: str) -> None: ...
     # also implements StateStore
 ```
-- **Settling**: after an ambiguous entry was fetched, `settle` records which notice it is, or registers a new one. It counts as posted only if no other entry of the list shares its key. Otherwise it stays `unconfirmed`, because once one of several like notices leaves the portal, nothing tells which one is left (6.9).
+- **Settling**: after an ambiguous entry was fetched, `settle` records which notice it is, or registers a new one. It counts as posted only if no other entry of the list shares its key; then other records of the key that never had content are dropped. Otherwise it stays `unconfirmed`, because once one of several like notices leaves the portal, nothing tells which one is left (6.9).
 - A failed write changes nothing and raises `ArchiveError`, which quotes no content. A journal entry may have a provisional identifier, so it does not refer to `notices`.
 - **Files before rows**: a blob is written to `cache/`, flushed, and renamed to its hash. The version and attachment rows are then committed in one transaction. `cache/` is emptied at startup.
 - **Capacity**: usage is the size of the database and all blobs. An item that would pass `ARCHIVE_LIMIT_MB`, or leave less than 50 MB free on the disk, is not archived, and archiving stops. The 50 MB keep the catalog, journal, and login state writable. A stop caused by the limit is re-evaluated at startup, and one caused by the disk at every call.
@@ -489,7 +495,8 @@ class NoticeService:
     async def get_attachment(self, query: AttachmentQuery) -> AttachmentResult: ...
     def alerts(self) -> list[Alert]: ...
     def restore_leftovers(self) -> None: ...                 # called at startup
-    async def finish(self) -> None: ...                      # waits for running portal work
+    def stop(self) -> None: ...                              # calls only restore from now on
+    async def finish(self) -> None: ...                      # stops, and waits for portal work
 ```
 - **State in memory**: the latest snapshots (at most 8, for 30 minutes), provisional identifiers, and notices that were fetched but could not be archived (at most 50). Everything else is in `Archive`. After a restart, these identifiers and cursors are answered with an instruction to call `list_notices` or `get_notices` again.
 - **List check**: concurrent `list_notices` calls await one shared task.
@@ -543,10 +550,13 @@ All tools are registered with `structured_output=False` and `read_only_hint=True
 | POST | `/mcp` | MCP Streamable HTTP, `Authorization: Bearer <token>` | MCP result | 401, 421 for an unknown host |
 | GET | `/healthz` | none | `{"status": "ok"}` | none |
 
+- The Student chose the static token over OAuth on 2026-12-25: there is one user, and an authorization server would be one more service to run. The README recommends that the proxy admits only the addresses of Claude and of the Student. OAuth with an external provider can replace the wrapper later.
+- HTTPS ends at a proxy outside the container, on the same machine or on another one in the local network. In the second case `HOST_ADDRESS` opens the port, and the README warns that this part is not encrypted and shows how to admit only the proxy.
 - The token check is a small ASGI wrapper around the SDK app. It requires exactly one `Authorization` header, compares in constant time, and ignores query parameters. The SDK's own verifier is not used because it is tied to OAuth settings.
+- A small ASGI wrapper in front of the token check removes `PUBLIC_PATH` from the address if it is there, so it does not matter whether the proxy has removed it, and the health check inside the container needs no path. The `root_path` of uvicorn is not used, because uvicorn adds it to an address that already has it. The app never redirects: behind the proxy it would name an address without HTTPS and without the path.
 - A refused request leaves one log line without its address or headers.
 - `TransportSecuritySettings.allowed_hosts` contains `PUBLIC_HOST`, `localhost`, and `127.0.0.1`.
-- At shutdown the app stops accepting calls, running calls open no further notice, and the app waits up to 20 seconds for their restoration. This happens inside the ASGI lifespan, because uvicorn ends the process with the original signal right after it.
+- At shutdown `App.stop` is called at once: running calls open no further notice, and a running download is cut off. uvicorn then gives open requests 5 seconds, and after that the app waits up to 60 seconds for the restoration. This happens inside the ASGI lifespan, because uvicorn ends the process with the original signal right after it. Compose kills the container after 75 seconds.
 
 ## Data Models
 
@@ -614,7 +624,7 @@ Tests run against `fake_portal.py`, which imitates login, tokens, expiry, unread
 - Through the real HTTP app, for a 2025-11-25 and a 2026-07-28 client: list, read, and get an attachment as `blob` and as joined base64 parts identical to the file (4.4).
 - No token, wrong token, and token in the URL give 401, and the fake portal receives nothing (9.1, 9.2).
 - Unique marker strings in credentials, titles, bodies, and file names never appear in captured logs, and credentials never in responses, also when an exception is forced (1.2, 9.5).
-- Container: starts as non-root with a read-only root file system, publishes only on `127.0.0.1`, and keeps the archive after being recreated (5.2, 10.5, 10.6).
+- Container: starts as non-root with a read-only root file system, publishes only on `127.0.0.1` by default, and keeps the archive after being recreated (5.2, 10.5, 10.6).
 
 ## Security Considerations
 - **Exposure**: the process facing the internet holds the credentials. Controls are the token of at least 32 characters, three narrow tools, no URL input, one allowed outbound origin, and a container without privileges.
@@ -625,7 +635,7 @@ Tests run against `fake_portal.py`, which imitates login, tokens, expiry, unread
 
 ## Deployment
 - **Image**: multi-stage build from `uv.lock`, user `10001`, no secrets, `tools/` and `tests/` excluded.
-- **Compose**: port `127.0.0.1:${HOST_PORT:-8765}:8000`, `read_only`, `cap_drop: ALL`, `no-new-privileges`, `tmpfs` on `/tmp`, `restart: unless-stopped`, `stop_grace_period: 30s`, health check on `/healthz`, log rotation. The archive is a named volume by default; `ARCHIVE_PATH` replaces it with a host directory.
+- **Compose**: port `${HOST_ADDRESS:-127.0.0.1}:${HOST_PORT:-8765}:8000`, `read_only`, `cap_drop: ALL`, `no-new-privileges`, `tmpfs` on `/tmp`, `restart: unless-stopped`, `stop_grace_period: 75s`, health check on `/healthz`, log rotation. The archive is a named volume by default; `ARCHIVE_PATH` replaces it with a host directory.
 - **Secret files**: Compose mounts them with the owner and mode of the host file. The README therefore uses a directory with mode 0700 that holds files with mode 0444, readable by user 10001 inside the container.
 - **README**: setup, creating the token, an nginx example with a proxy read timeout above `RESPONSE_TIME_SECONDS`, connector registration with the `Authorization` header, backup (stop, copy the volume, start), raising the capacity limit, clearing a login stop, and the statement that only one portal is supported and tested. It does not name the university.
 - The development user cannot use Docker, so the Administrator runs the container tests or grants access.
@@ -634,3 +644,4 @@ Tests run against `fake_portal.py`, which imitates login, tokens, expiry, unread
 - Results of G1 to G10. G1, G5, and G8 can stop the work; G3 can limit it to notices that are already read.
 - Whether G5 is needed depends on G4. If only titles are available, the requirement has to be revised with the Student.
 - If the Student opens a notice in a browser during the few seconds between the list and the restoration, the server marks it as unread again. The same can happen after a crash. This is accepted.
+- If a new notice with the title of the requested one is posted in the seconds between the list and the opening, and the portal finds a notice by its position on the current list and not on the one it sent, the new one is returned as the old one and stays read. The date cannot be checked, because it is not known whether the date of the list is always the first day of the posting period; 6.5 finds that out.

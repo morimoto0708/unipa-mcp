@@ -58,14 +58,14 @@ Use this directory for nothing else: the server empties the directory `cache` in
 
 ```sh
 docker compose up -d --build
-curl http://127.0.0.1:8765/healthz
+curl http://127.0.0.1:8765/healthz   # or the address in HOST_ADDRESS
 ```
 
 The answer `{"status":"ok"}` tells that the server is running. If it does not start, `docker compose logs` names the setting that is missing or invalid.
 
 ### 4. HTTPS
 
-The port is published only on `127.0.0.1`. Claude connects from the internet to port 443, so a reverse proxy has to add HTTPS. An example for nginx:
+The container speaks plain HTTP, and by default its port is published only on `127.0.0.1`. Claude connects from the internet to port 443, so a reverse proxy outside the container has to add HTTPS. An example for nginx on the same machine, with a host name of its own:
 
 ```nginx
 server {
@@ -82,16 +82,43 @@ server {
 }
 ```
 
+To share a host name with other services, choose a path such as `/notices`, set `PUBLIC_PATH=/notices` in `.env`, run `docker compose up -d`, and add this to the existing `server` block:
+
+```nginx
+location = /notices/mcp {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_set_header Host $host;
+    proxy_read_timeout 240s;
+}
+```
+
+The address for Claude is then `https://notices.example/notices/mcp`. The server also accepts requests from which the proxy has already removed the path.
+
 - `Host` must arrive unchanged and equal `PUBLIC_HOST`; otherwise the server answers 421.
 - `proxy_read_timeout` must be longer than `RESPONSE_TIME_SECONDS`.
-- Anthropic publishes [the addresses that Claude connects from](https://platform.claude.com/docs/en/api/ip-addresses), if you want to admit only those.
+- Admit only the addresses that need the server, so that the token alone is not enough. Anthropic publishes [the addresses that Claude connects from](https://platform.claude.com/docs/en/api/ip-addresses). In nginx, write one `allow` line into the `location` block for each of them and for every computer on which you use Claude Code, and then `deny all;`.
+
+#### A proxy on another machine
+
+If the proxy runs on another machine of your network, set `HOST_ADDRESS` in `.env` to the address of this machine in that network, such as `192.168.1.20`, run `docker compose up -d`, and use this address in `proxy_pass`. Do not use `0.0.0.0`; it would open the port in every network of the machine.
+
+Between the proxy and the server nothing is encrypted: whoever can read the traffic there gets the token and your notices. Use only a network that you trust, or connect the two machines with a VPN such as WireGuard and set `HOST_ADDRESS` to the VPN address.
+
+Let only the proxy connect. Docker passes published ports by firewalls such as `ufw`, so the rule belongs into the chain `DOCKER-USER`. With `192.168.1.10` as the address of the proxy:
+
+```sh
+sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8765 --ctdir ORIGINAL \
+  ! -s 192.168.1.10 -j DROP
+```
+
+The rule is gone after a restart of the machine unless you save it. Afterwards check from a third machine that `curl http://192.168.1.20:8765/healthz` gets no answer.
 
 ### 5. Connector
 
 In Claude (as of December 2026; Team and Enterprise plans do this in the organization settings):
 
 1. Open [Connectors](https://claude.ai/customize/connectors), and choose **+ Add** and **Add custom connector**.
-2. Enter `https://notices.example/mcp` with your own host name. Never put the token into the address.
+2. Enter `https://notices.example/mcp` with your own host name, and with the path if you chose one. Never put the token into the address.
 3. As **Sign-in method** choose **API key**, paste the content of `secrets/mcp_token`, and under **Send as** choose **Authorization: Bearer**.
 4. Click **Add**, and ask Claude for the list of notices.
 
@@ -102,7 +129,7 @@ claude mcp add --transport http notices https://notices.example/mcp \
   --header "Authorization: Bearer $(cat secrets/mcp_token)"
 ```
 
-Everybody who has the token can read your notices. To replace it, delete `secrets/mcp_token`, repeat the `openssl` and the `chmod` command of step 1, run `docker compose up -d --force-recreate`, and change the connector.
+Everybody who has the token can read your notices. To replace it, delete `secrets/mcp_token`, repeat the `openssl` and the `chmod` command of step 1, run `docker compose up -d --force-recreate`, and remove the connector and add it again, because Claude does not let you change the sign-in of an existing one.
 
 ## Operation
 
@@ -116,7 +143,7 @@ The archive contains your personal notices and attachments. It is not encrypted;
 
 ### Backup
 
-Stop the server, so that the copy is consistent. For the volume that Docker manages:
+Stop the server, so that the copy is consistent. This can take up to 75 seconds, because a running call first makes its notices unread again. For the volume that Docker manages:
 
 ```sh
 docker compose stop
@@ -125,7 +152,7 @@ docker compose stop
 docker compose start
 ```
 
-With `ARCHIVE_PATH`, copy that directory instead, as root. The backup contains your notices without encryption, so store it encrypted.
+With `ARCHIVE_PATH`, put this path in place of `notices-mcp_archive`, here and when restoring. The backup contains your notices without encryption, so store it encrypted.
 
 To restore it into an empty archive:
 
@@ -143,7 +170,7 @@ docker compose up -d
 The server stops archiving, deletes nothing, and still returns new notices directly from the portal. The alert tells the usage and the limit.
 
 - If the limit is reached, check with `df -h` that the disk has enough space, raise `ARCHIVE_LIMIT_MB` in `.env`, and run `docker compose up -d`.
-- If the disk is full, free some space; the server notices it. To move the archive instead, stop the server, copy the archive to the new directory as root, set `ARCHIVE_PATH`, and run `docker compose up -d`.
+- If the disk is full, free some space; the server notices it. To move the archive instead, stop the server, copy the archive to the new directory with `sudo cp -a`, which keeps the owner, set `ARCHIVE_PATH`, and run `docker compose up -d`.
 
 Notices that were fetched meanwhile are archived when they are requested again while they are on the portal.
 

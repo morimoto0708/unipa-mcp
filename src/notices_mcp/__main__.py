@@ -4,19 +4,21 @@ import argparse
 import logging
 import os
 import signal
+import socket
 import sqlite3
 import sys
 from collections.abc import Sequence
+from typing import override
 
 import uvicorn
 
-from notices_mcp.app import configure_logging, create_app, open_archive
+from notices_mcp.app import App, configure_logging, create_app, open_archive
 from notices_mcp.archive import ArchiveError
 from notices_mcp.config import Settings, SettingsError, load_settings
 from notices_mcp.pacer import SystemClock
 from notices_mcp.session import clear_login_stop
 
-_GRACE_SECONDS = 5  # for open requests; the app then needs up to 20 more
+GRACE_SECONDS = 5  # for open requests; after them the app has its own time to finish
 
 _logger = logging.getLogger("notices_mcp")
 
@@ -52,7 +54,7 @@ def _serve(settings: Settings, host: str, port: int) -> int:
     signal.signal(signal.SIGTERM, _exit)
     clock = SystemClock()
     with open_archive(settings, clock) as archive:
-        server = uvicorn.Server(
+        server = Server(
             uvicorn.Config(
                 create_app(settings, archive, clock=clock),
                 host=host,
@@ -62,7 +64,7 @@ def _serve(settings: Settings, host: str, port: int) -> int:
                 log_config=None,
                 access_log=False,
                 server_header=False,
-                timeout_graceful_shutdown=_GRACE_SECONDS,
+                timeout_graceful_shutdown=GRACE_SECONDS,
             )
         )
         _logger.info("starting on port %d", port)
@@ -75,6 +77,16 @@ def _serve(settings: Settings, host: str, port: int) -> int:
         return 0 if server.started else 1
 
 
+class Server(uvicorn.Server):
+    """Tells the app at once when it stops; uvicorn does that only after the open requests."""
+
+    @override
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        if isinstance(self.config.app, App):
+            self.config.app.stop()
+        await super().shutdown(sockets)
+
+
 def _exit(*_: object) -> None:
     raise SystemExit(0)
 
@@ -84,7 +96,7 @@ def _clear_login_stop(settings: Settings) -> int:
         if clear_login_stop(archive):
             print("The login stop is cleared. The next tool call logs in again.")
         else:
-            print("Logins are not stopped.")
+            print("No login stop is stored. If the alert remains, restart the server.")
     return 0
 
 

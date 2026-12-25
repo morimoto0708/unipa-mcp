@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from notices_mcp.__main__ import GRACE_SECONDS
+from notices_mcp.app import FINISH_SECONDS
 from notices_mcp.config import Settings
 from notices_mcp.models import AlertCode
 
@@ -45,6 +47,18 @@ def test_only_the_host_itself_can_reach_the_port() -> None:
     [service] = compose()["services"].values()
     [port] = service["ports"]
     assert (port["host_ip"], port["published"], port["target"]) == ("127.0.0.1", "8765", 8000)
+
+
+def test_the_port_can_be_opened_for_a_proxy_in_the_same_network() -> None:
+    [service] = compose(HOST_ADDRESS="192.168.1.20", HOST_PORT="9000")["services"].values()
+    [port] = service["ports"]
+    assert (port["host_ip"], port["published"], port["target"]) == ("192.168.1.20", "9000", 8000)
+
+
+def test_the_container_is_not_killed_before_the_server_has_stopped() -> None:
+    [service] = compose()["services"].values()
+    assert service["stop_grace_period"] == "1m15s"
+    assert GRACE_SECONDS + FINISH_SECONDS <= 70
 
 
 def test_the_archive_is_on_a_volume_that_can_be_moved() -> None:
@@ -98,7 +112,7 @@ def test_the_image_contains_only_what_it_needs() -> None:
 def test_the_instructions_name_only_what_exists() -> None:
     readme = (ROOT / "README.md").read_text()
     example = (ROOT / ".env.example").read_text()
-    settings = set(re.findall(r"`([A-Z]+_[A-Z_]+)`", readme))
+    settings = set(re.findall(r"`([A-Z]+_[A-Z_]+)[`=]", readme))
     assert settings
     assert settings <= set(re.findall(r"^#? ?([A-Z_]+)=", example, re.MULTILINE))
     alerts = re.findall(r"^### Alert `(\w+)`", readme, re.MULTILINE)

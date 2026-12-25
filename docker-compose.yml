@@ -6,13 +6,14 @@ services:
     build: .
     image: notices-mcp
     restart: unless-stopped
-    stop_grace_period: 30s
+    stop_grace_period: 75s
     ports:
-      # Only the host itself can connect. A reverse proxy on it adds HTTPS.
-      - "127.0.0.1:${HOST_PORT:-8765}:8000"
+      # By default only the host itself can connect. A reverse proxy adds HTTPS.
+      - "${HOST_ADDRESS:-127.0.0.1}:${HOST_PORT:-8765}:8000"
     environment:
       PORTAL_BASE_URL: ${PORTAL_BASE_URL:?set it in .env}
       PUBLIC_HOST: ${PUBLIC_HOST:-}
+      PUBLIC_PATH: ${PUBLIC_PATH:-}
       CALL_INTERVAL_SECONDS: ${CALL_INTERVAL_SECONDS:-}
       REQUEST_INTERVAL_SECONDS: ${REQUEST_INTERVAL_SECONDS:-}
       REQUESTS_PER_HOUR: ${REQUESTS_PER_HOUR:-}

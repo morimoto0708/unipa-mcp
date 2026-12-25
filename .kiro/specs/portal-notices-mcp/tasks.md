@@ -243,6 +243,13 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when each of these topics has steps that match the actual settings and commands
   - _Boundary: README_
   - _Requirements: 10.8, 10.9_
+- [x] 5.7 Support a path in front of the endpoint
+  - Added at the request of the Student after 5.6: HTTPS ends at a proxy outside the container, which may offer the server under a path of a shared host name
+  - Accept requests with and without the configured path, and never redirect to an address without HTTPS
+  - Let the port be published for a proxy on another machine of the local network, and warn that this part is not encrypted
+  - Done when both forms work through the HTTP interface, similar paths are refused, and the instructions have an example
+  - _Boundary: App, Config, Deployment, README_
+  - _Requirements: 10.2, 10.6, 10.10_
 
 - [ ] 6. Validation
 - [ ] 6.1 Verify the main flows through the real HTTP interface
@@ -267,6 +274,8 @@ The name and address of the university stay in git-ignored files. They must not 
 - [ ] 6.5 Check with the real client and the real portal
   - With the dummy archive, find out whether Claude Duet reads binary attachments and up to what size, and adjust the default limit (gate G10)
   - Against the real portal, read one unread notice, then several in one call, and confirm in the browser that all are still unread, then check the request count
+  - Find out whether the date in the list is always the first day of the posting period; if so, let `NoticeBoard.open` compare them
+  - Find out whether a scheduled run of Claude sends the static token as well
   - Needs the deployed server with HTTPS; the Student does this and reports only the outcome
   - Done when the outcomes are recorded in `research.md`
   - _Blocked: Student action_
@@ -294,7 +303,9 @@ The name and address of the university stay in git-ignored files. They must not 
 - After a file could not be downloaded, the portal has left the page of the notice: `NoticeBoard` raises `SessionExpired` until `fetch_list` is called again.
 - Different notices with one key stay ambiguous, so every fetch of them settles by content. While nothing can be archived, `NoticeService` compares with the content it keeps in memory, otherwise two notices could get one identifier.
 - `ListResult`, `NoticeResult`, and `AttachmentResult` may have failures next to their content, for example `unread_not_restored` with the identifier of a notice. `InvalidArguments` and `CursorExpired` are raised instead, as they concern the whole call.
-- `App` must call `NoticeService.restore_leftovers` at startup and wait for `finish` at shutdown, both inside the running event loop.
+- `App` must call `NoticeService.restore_leftovers` at startup and wait for `finish` at shutdown, both inside the running event loop. `App.stop` must come before uvicorn waits for open requests, which `Server` in `__main__` does; otherwise calls keep opening notices meanwhile.
+- After `IdentityMismatch` the positions of the old list are wrong; fetch the list again before the next opening.
+- `list_notices` gives provisional identifiers for all entries while the portal does not show its whole list.
 - `FakeClock.sleep` lets other tasks run; without that, a test cannot interrupt portal work. `slow_down` in `tests/support.py` imitates slow answers and time limits.
 - The test helpers `Bench`, `Desk`, and `run` are in `tests/support.py`.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.

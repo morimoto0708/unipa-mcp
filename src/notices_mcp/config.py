@@ -26,8 +26,12 @@ class SettingsError(Exception):
 
 def check_portal_url(value: str) -> str:
     """Return the address, or raise ValueError with the rule that it breaks."""
-    parts = urlsplit(value)
-    if parts.scheme != "https" or not parts.hostname:
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:  # its message quotes the address
+        raise ValueError("must be an https address") from None
+    if parts.scheme != "https" or not parts.hostname or port == 0:
         raise ValueError("must be an https address")
     if parts.username is not None or parts.query or parts.fragment:
         raise ValueError("must not contain credentials, a query, or a fragment")
@@ -44,6 +48,7 @@ class Settings(BaseModel):
     portal_password: SecretStr = Field(min_length=1)
     mcp_token: SecretStr = Field(min_length=32)
     public_host: Annotated[str, Field(pattern=r"^[A-Za-z0-9.-]*$")] = ""
+    public_path: Annotated[str, Field(pattern=r"^(/[A-Za-z0-9][A-Za-z0-9._~-]*)*$")] = ""
     archive_dir: Path = Path("/data")
     call_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 10
     request_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 1

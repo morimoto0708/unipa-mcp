@@ -17,5 +17,5 @@ ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001
 EXPOSE 8000
 ENTRYPOINT ["python", "-m", "notices_mcp"]
-# Inside the container every address is fine; docker-compose.yml publishes the port on the host only.
+# Inside the container every address is fine; docker-compose.yml decides who can connect.
 CMD ["serve", "--host", "0.0.0.0"]

@@ -63,6 +63,7 @@ def test_every_setting_can_be_changed(env: dict[str, str]) -> None:
         env
         | {
             "PUBLIC_HOST": "notices.example",
+            "PUBLIC_PATH": "/apps/notices-1",
             "CALL_INTERVAL_SECONDS": "20",
             "REQUEST_INTERVAL_SECONDS": "2.5",
             "REQUESTS_PER_HOUR": "50",
@@ -75,6 +76,7 @@ def test_every_setting_can_be_changed(env: dict[str, str]) -> None:
         }
     )
     assert settings.public_host == "notices.example"
+    assert settings.public_path == "/apps/notices-1"
     assert settings.request_interval_seconds == 2.5
     assert settings.requests_per_hour == 50
     assert settings.max_archive_file_bytes == 1000
@@ -88,7 +90,16 @@ def test_every_setting_can_be_changed(env: dict[str, str]) -> None:
         ("PORTAL_BASE_URL", "https://portal.example/uprx"),
         ("PORTAL_BASE_URL", "https://marker-user:marker-password@portal.example/uprx/"),
         ("PORTAL_BASE_URL", "https://portal.example/uprx/?a=marker"),
+        ("PORTAL_BASE_URL", "https://marker-user:marker\u2100@portal.example/uprx/"),
+        ("PORTAL_BASE_URL", "https://portal.example:marker/uprx/"),
+        ("PORTAL_BASE_URL", "https://[marker/uprx/"),
         ("PUBLIC_HOST", "https://notices.example"),
+        ("PUBLIC_PATH", "notices"),
+        ("PUBLIC_PATH", "/"),
+        ("PUBLIC_PATH", "/notices/"),
+        ("PUBLIC_PATH", "/a//b"),
+        ("PUBLIC_PATH", "/../a"),
+        ("PUBLIC_PATH", "/a?b"),
         ("ARCHIVE_DIR", "/does/not/exist"),
         ("CALL_INTERVAL_SECONDS", "-1"),
         ("CALL_INTERVAL_SECONDS", "marker"),

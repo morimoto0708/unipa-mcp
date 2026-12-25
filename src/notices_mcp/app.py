@@ -3,7 +3,7 @@
 import asyncio
 import hmac
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from typing import Any, TextIO, override
 
@@ -26,7 +26,7 @@ from notices_mcp.session import PortalSession
 from notices_mcp.tools import create_server
 
 HEALTH_PATH = "/healthz"
-_FINISH_SECONDS = 20
+FINISH_SECONDS = 60  # one answer that is slow, a new login, and the restoration
 
 _logger = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ def create_app(
     *,
     clock: Clock,
     transport: httpx2.AsyncBaseTransport | None = None,
-) -> ASGIApp:
+) -> App:
     pacer = Pacer(
         archive,
         clock,
@@ -86,6 +86,7 @@ def create_app(
         ),
     )
     app.add_route(HEALTH_PATH, _health, methods=["GET"])
+    app.router.redirect_slashes = False  # it would lead to an address without HTTPS
     run_server = app.router.lifespan_context
 
     @asynccontextmanager
@@ -94,7 +95,7 @@ def create_app(
             service.restore_leftovers()
             yield state
             try:
-                async with asyncio.timeout(_FINISH_SECONDS):
+                async with asyncio.timeout(FINISH_SECONDS):
                     await service.finish()
             except TimeoutError:
                 _logger.warning(
@@ -102,11 +103,32 @@ def create_app(
                 )
 
     app.router.lifespan_context = lifespan
-    return _TokenCheck(app, settings.mcp_token)
+    return App(_TokenCheck(app, settings.mcp_token), settings.public_path, service.stop)
 
 
 async def _health(_: Request) -> Response:
     return JSONResponse({"status": "ok"})
+
+
+class App:
+    """The whole application, as the web server sees it.
+
+    It removes the public path from addresses, unless the reverse proxy has done that already.
+    """
+
+    def __init__(self, app: ASGIApp, prefix: str, stop: Callable[[], None]) -> None:
+        self._app = app
+        self._prefix = prefix
+        self._stop = stop
+
+    def stop(self) -> None:
+        """Announce the end, so that running calls use the time that is left to restore notices."""
+        self._stop()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self._prefix and scope.get("path", "").startswith(f"{self._prefix}/"):
+            scope = {**scope, "path": scope["path"].removeprefix(self._prefix)}
+        await self._app(scope, receive, send)
 
 
 class _TokenCheck:
@@ -157,6 +179,8 @@ class LogFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         if record.name.partition(".")[0] == __name__.partition(".")[0]:
             text = record.getMessage()
+        elif record.name == "py.warnings":  # "path:line: Category: message"
+            text = ":".join(record.getMessage().split(":", 3)[:3])
         elif isinstance(record.msg, str):
             text = record.msg.partition("\n")[0]
         else:
