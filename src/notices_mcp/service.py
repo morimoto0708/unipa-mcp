@@ -6,8 +6,15 @@ import mimetypes
 import secrets
 import unicodedata
 from collections import Counter, deque
-from collections.abc import Coroutine, Generator, Sequence
-from contextlib import contextmanager, suppress
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Generator,
+    Sequence,
+)
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
@@ -15,8 +22,10 @@ from typing import Any, Literal, NamedTuple
 
 from notices_mcp.archive import (
     LAST_COMPLETE_LIST,
+    MEGABYTE,
     Archive,
     ArchiveError,
+    ContentHandle,
     StoredBlob,
     VersionDraft,
     new_attachment_id,
@@ -24,8 +33,12 @@ from notices_mcp.archive import (
 from notices_mcp.board import NoticeBoard, UnreadMode
 from notices_mcp.matching import list_key, match, same_content, text_hash
 from notices_mcp.models import (
+    Alert,
+    AlertCode,
+    AttachmentFailed,
     AttachmentLink,
     AttachmentStatus,
+    AttachmentTooLarge,
     CallContext,
     CatalogRecord,
     Certain,
@@ -43,6 +56,7 @@ from notices_mcp.models import (
     ListEntry,
     LoginStopped,
     NoLongerPosted,
+    NoticeDetail,
     NoticesError,
     PortalUnavailable,
     PostingStatus,
@@ -55,7 +69,7 @@ from notices_mcp.models import (
     VersionContent,
 )
 from notices_mcp.pacer import Pacer
-from notices_mcp.session import PortalSession
+from notices_mcp.session import DownloadStream, PortalSession
 
 _MAX_IDS = 10
 _MAX_SNAPSHOTS = 8
@@ -160,6 +174,27 @@ class NoticeResult:
     failures: tuple[Failure, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class AttachmentQuery:
+    id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnedAttachment:
+    id: str
+    file_name: str
+    media_type: str
+    content: ContentHandle
+    source: Source
+
+
+@dataclass(frozen=True, slots=True)
+class AttachmentResult:
+    portal: PortalReport
+    attachment: ReturnedAttachment | None
+    failures: tuple[Failure, ...]
+
+
 # --- What the service remembers ------------------------------------------------------------
 
 
@@ -226,6 +261,14 @@ class _Listing:
             raise PortalUnavailable("the portal did not show its whole list")
         raise NoLongerPosted("the notice is no longer on the portal")
 
+    def possible(self, wanted: _Wanted) -> list[_Posted]:
+        """All entries that a notice could be. Its content has to tell which one it is."""
+        try:
+            return [self.find(wanted)]
+        except IdentityUnconfirmed:
+            key = wanted.place.key if wanted.place else wanted.record and wanted.record.list_key
+            return [item for item in self.posted if item.place.key == key]
+
 
 @dataclass(slots=True)
 class _Answer:
@@ -233,12 +276,21 @@ class _Answer:
 
     found: dict[str, ReturnedNotice] = field(default_factory=dict[str, ReturnedNotice])
     failures: list[Failure] = field(default_factory=list[Failure])
+    attachment: ReturnedAttachment | None = None
     available_at: datetime | None = None  # when the hourly limit allows to go on
 
     def fail(self, notice_id: str, code: ErrorCode, message: str) -> None:
         self.failures.append(
             Failure(notice_id, code, message, retry=code is ErrorCode.NOT_COMPLETED)
         )
+
+    def fail_with(self, notice_id: str, error: NoticesError) -> None:
+        message = str(error)
+        if isinstance(error, HourlyLimitReached):
+            self.available_at = error.available_at
+        if isinstance(error, DeadlineReached):
+            message = f"{message}; repeat the call with this identifier to go on"
+        self.fail(notice_id, error.code, message)
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,6 +300,20 @@ class _ListCheck:
     listing: _Listing | None
     portal: PortalReport
     failures: tuple[Failure, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _File:
+    """An attachment that is known, with the notice as it was when the file was seen."""
+
+    file: StoredAttachment
+    position: int  # among the files of the notice that look the same
+    notice: _Wanted
+    draft: VersionDraft  # its files are those that are known
+
+    @property
+    def content(self) -> VersionContent:
+        return self.draft.content
 
 
 @dataclass(slots=True)
@@ -469,18 +535,10 @@ class NoticeService:
     async def _fetch(
         self, to_fetch: Sequence[_Wanted], answer: _Answer, *, force: bool
     ) -> PortalReport:
-        call = self._new_call()
         try:
-            self._check_hourly_limit()
-            async with self._pacer.lane(call.deadline):
-                listing = await self._start_list(call)
-                visit = _Visit(call, call.deadline, listing, answer, force)
-                try:
-                    await self._fetch_each(visit, to_fetch)
-                except Exception:
-                    await self._restore_opened(visit)
-                    raise
-                await self._restore_opened(visit)
+            portal = await self._visit(
+                answer, lambda visit: self._fetch_each(visit, to_fetch), force=force
+            )
         except NoticesError as error:  # there is no list
             for wanted in to_fetch:
                 if wanted.record:
@@ -489,10 +547,6 @@ class NoticeService:
                     message = "the portal is needed to find out which of like notices this is"
                     self._fall_back(wanted, IdentityUnconfirmed(message), answer)
             portal = self._stale(error.code)
-        else:
-            portal = self._report(visit.listing)
-            if answer.available_at:
-                portal = replace(portal, available_at=answer.available_at)
         answer.failures.extend(self._not_restored())
         return portal
 
@@ -526,37 +580,39 @@ class NoticeService:
             stored = self._archived(wanted.id, item.record)
             if stored:
                 return stored
+        detail = await self._open(visit, item, wanted.id)
+        draft = VersionDraft(_text_of(detail), detail.body_html, False, self._clock.now())
+        known = self._received_before(item, draft.content)
+        files: list[StoredAttachment] = []
+        try:
+            for link in detail.attachments:
+                file = _take(known, link)
+                if file is None:
+                    try:
+                        file = await self._receive(visit, link)
+                    except AttachmentFailed:
+                        file = _not_kept(link, AttachmentStatus.FAILED)
+                files.append(file)
+        except NoticesError:
+            self._interrupt(item, _with_files(draft, files))
+            raise
+        return self._keep(wanted, item, _with_files(replace(draft, complete=True), files))
+
+    async def _open(self, visit: _Visit, item: _Posted, reported_as: str) -> NoticeDetail:
+        """Open a notice of the list. If it is unread, it becomes so again at the end."""
         if item.entry.unread and self._board.unread_mode is UnreadMode.UNAVAILABLE:
             raise UnreadProtected("the notice is unread, and there is no way to keep it so")
         self._keep_reserve(visit, opening=item.entry.unread)
         if item.entry.unread:
-            self._note_opening(item, wanted.id)
+            self._note_opening(item, reported_as)
         visit.opened += 1
         try:
-            detail = await self._board.open(item.entry, visit.call)
+            return await self._board.open(item.entry, visit.call)
         except IdentityMismatch as error:
             for other in visit.listing.posted:
                 if other.entry in error.affected:
                     self._note_opening(other, other.id)
             raise
-        content = VersionContent(
-            title=detail.title,
-            body_text=detail.body_text,
-            sender=detail.sender,
-            category=detail.category,
-            period=detail.period,
-            attachments=(),
-        )
-        draft = VersionDraft(content, detail.body_html, False, self._clock.now())
-        known = self._received_before(item, content)
-        files: list[StoredAttachment] = []
-        try:
-            for link in detail.attachments:
-                files.append(_take(known, link) or await self._receive(visit, link))
-        except NoticesError:
-            self._interrupt(item, _with_files(draft, files))
-            raise
-        return self._keep(wanted, item, _with_files(replace(draft, complete=True), files))
 
     def _interrupt(self, item: _Posted, draft: VersionDraft) -> None:
         """Remember the files that have arrived, so that nobody has to fetch them again."""
@@ -593,34 +649,56 @@ class NoticeService:
             raise DeadlineReached("there is not enough time left in this call")
 
     async def _receive(self, visit: _Visit, link: AttachmentLink) -> StoredAttachment:
-        """Fetch and archive a file of the open notice."""
+        """Fetch and archive a file of the open notice.
+
+        While archiving is stopped, a file is fetched only to compare it, if that was asked for.
+        """
+        file = _not_kept(link, AttachmentStatus.CAPACITY)
+        stopped = self._archive.capacity().stopped
+        if stopped and not visit.force:
+            return file
+        try:
+            async with self._downloading(visit, link) as stream:
+                if stopped:
+                    copy = await self._archive.spool(file.id, stream)
+                    received = StoredBlob(copy.sha256, copy.size, stream.media_type)
+                else:
+                    received = await self._archive.store_blob(stream)
+        except AttachmentTooLarge:  # for a temporary copy
+            return file
+        if not isinstance(received, StoredBlob):
+            return replace(file, status=received)
+        return replace(
+            file,
+            media_type=_media_type(link.file_name, received.media_type),
+            size=received.size,
+            sha256=received.sha256,
+            status=AttachmentStatus.CAPACITY if stopped else AttachmentStatus.ARCHIVED,
+        )
+
+    @asynccontextmanager
+    async def _downloading(
+        self, visit: _Visit, link: AttachmentLink
+    ) -> AsyncGenerator[DownloadStream]:
+        """Receive a file of the open notice, and tell apart why it does not arrive."""
         self._keep_reserve(visit)
         started = self._clock.monotonic()
         visit.received += 1
-        kept: StoredBlob | AttachmentStatus = AttachmentStatus.FAILED
         try:
             async with self._board.download(link, visit.call) as stream:
                 try:
-                    kept = await self._archive.store_blob(stream)
+                    yield stream
                 except OSError:
                     self._write_failed = True
+                    raise AttachmentFailed("the server could not store the file") from None
         except PortalUnavailable:
-            pass
+            raise AttachmentFailed("the portal did not send the file") from None
         except DeadlineReached:
             # A file that had a call for itself would never arrive, and would block its notice.
             alone = visit.opened == visit.received == 1
-            if not alone or self._clock.monotonic() - started < self._response_seconds / 3:
-                raise
-        blob = kept if isinstance(kept, StoredBlob) else None
-        return StoredAttachment(
-            id=new_attachment_id(),
-            file_name=link.file_name,
-            media_type=_media_type(link.file_name, blob.media_type if blob else None),
-            size=blob.size if blob else None,
-            displayed_size=link.displayed_size,
-            sha256=blob.sha256 if blob else None,
-            status=AttachmentStatus.ARCHIVED if isinstance(kept, StoredBlob) else kept,
-        )
+            if alone and self._clock.monotonic() - started >= self._response_seconds / 3:
+                raise AttachmentFailed("the file takes longer than one call may last") from None
+            raise
 
     def _keep(self, wanted: _Wanted, item: _Posted, draft: VersionDraft) -> ReturnedNotice:
         """Archive a fetched notice, and return it also if that is not possible."""
@@ -640,7 +718,8 @@ class NoticeService:
         if record and stored:
             return self._returned(wanted.id, record, stored, Source.PORTAL, change)
         content = draft.content
-        if earlier and same_content(earlier.content, content):
+        compared = any(file.sha256 for file in content.attachments)
+        if earlier and not compared and same_content(earlier.content, content):
             content = earlier.content  # keeps the identifiers of its attachments
         self._unarchived[notice_id] = replace(draft, content=content)
         if len(self._unarchived) > _MAX_UNARCHIVED:
@@ -680,18 +759,156 @@ class NoticeService:
 
     def _fall_back(self, wanted: _Wanted, error: NoticesError, answer: _Answer) -> None:
         """Return what is archived, if anything, together with the reason."""
-        message = str(error)
-        if isinstance(error, HourlyLimitReached):
-            answer.available_at = error.available_at
-        if isinstance(error, DeadlineReached):
-            message = f"{message}; repeat the call with this identifier to go on"
-        answer.fail(wanted.id, error.code, message)
+        answer.fail_with(wanted.id, error)
         record = wanted.record and next(
             each for each in self._archive.records() if each.id == wanted.id
         )
         stored = record and self._archived(wanted.id, record)
         if stored:
             answer.found[wanted.id] = stored
+
+    # --- Attachments -------------------------------------------------------------------------
+
+    async def get_attachment(self, query: AttachmentQuery) -> AttachmentResult:
+        portal = PortalReport(PortalStatus.NOT_ACCESSED, self._last_complete_list())
+        answer = _Answer()
+        wanted = self._find_file(query.id)
+        if wanted is None:
+            message = "no attachment has this identifier now; get a valid one from get_notices"
+            answer.fail(query.id, ErrorCode.UNKNOWN_ID, message)
+        elif content := self._archive.open_content(query.id):
+            answer.attachment = _returned_file(wanted.file, content, Source.ARCHIVE)
+        else:
+            portal = await _result_of(self._start(self._fetch_file(wanted, answer)))
+        return AttachmentResult(portal, answer.attachment, tuple(answer.failures))
+
+    def _find_file(self, attachment_id: str) -> _File | None:
+        drafts = dict(self._unarchived)
+        if version := self._archive.version_of(attachment_id):
+            draft = VersionDraft(version.content, version.body_html, True, version.fetched_at)
+            drafts = {version.notice_id: draft}
+        for notice_id, draft in drafts.items():
+            files = draft.content.attachments
+            for index, file in enumerate(files):
+                if file.id == attachment_id:
+                    position = sum(_looks_like(file, other) for other in files[:index])
+                    notices = self._identify([notice_id], _Answer())
+                    return _File(file, position, notices[0], draft) if notices else None
+        return None
+
+    async def _fetch_file(self, wanted: _File, answer: _Answer) -> PortalReport:
+        async def fetch(visit: _Visit) -> None:
+            try:
+                try:
+                    answer.attachment = await self._fetch_file_once(visit, wanted)
+                except SessionExpired:
+                    visit.listing = await self._read_list(visit.call)
+                    answer.attachment = await self._fetch_file_once(visit, wanted)
+            except NoticesError as error:
+                answer.fail_with(wanted.file.id, error)
+
+        try:
+            portal = await self._visit(answer, fetch)
+        except NoticesError as error:  # there is no list
+            answer.fail_with(wanted.file.id, error)
+            portal = self._stale(error.code)
+        answer.failures.extend(self._not_restored())
+        return portal
+
+    async def _fetch_file_once(self, visit: _Visit, wanted: _File) -> ReturnedAttachment:
+        """Open the notice that has the file. Of like notices, its text and files tell which."""
+        for item in visit.listing.possible(wanted.notice):
+            detail = await self._open(visit, item, wanted.notice.id)
+            links = [link for link in detail.attachments if _looks_like(wanted.file, link)]
+            same_text = text_hash(_text_of(detail)) == text_hash(wanted.content)
+            if same_text and len(links) > wanted.position:
+                content = await self._archive_late(visit, wanted, links[wanted.position])
+                if content is None:
+                    async with self._downloading(visit, links[wanted.position]) as stream:
+                        content = await self._archive.spool(wanted.file.id, stream)
+                now = self._find_file(wanted.file.id) or wanted  # its type may be known better
+                return _returned_file(now.file, content, Source.PORTAL)
+        raise AttachmentFailed(
+            "the notice has changed since then; call get_notices with force and use the"
+            " identifiers that it returns"
+        )
+
+    async def _archive_late(
+        self, visit: _Visit, wanted: _File, link: AttachmentLink
+    ) -> ContentHandle | None:
+        """Archive a file that was skipped earlier, unless that is still impossible."""
+        notice_id = wanted.notice.id
+        latest = self._archive.version(notice_id)
+        if (
+            wanted.notice.record is None
+            or wanted.file.status is AttachmentStatus.TOO_LARGE
+            or self._archive.capacity().stopped
+            or not (notice_id in self._unarchived or (latest and latest.content == wanted.content))
+        ):
+            return None
+        received = await self._receive(visit, link)
+        if received.status is not AttachmentStatus.ARCHIVED:
+            return None
+        files = [
+            replace(received, id=file.id) if file.id == wanted.file.id else file
+            for file in wanted.content.attachments
+        ]
+        with self._writing():
+            draft = replace(_with_files(wanted.draft, files), fetched_at=self._clock.now())
+            if self._archive.save_version(notice_id, draft).version:
+                self._unarchived.pop(notice_id, None)
+        return self._archive.open_content(wanted.file.id)
+
+    # --- Alerts ------------------------------------------------------------------------------
+
+    def alerts(self) -> list[Alert]:
+        """Conditions that need somebody's attention, for every response."""
+        alerts: list[Alert] = []
+        if self._session.login_stopped():
+            alerts.append(
+                Alert(
+                    AlertCode.LOGIN_STOPPED,
+                    "The portal rejected the user ID or the password, so the server has stopped"
+                    " logging in. Only archived notices are available.",
+                    "Correct the credential files and restart the server, or run the command"
+                    " clear-login-stop if the credentials are right.",
+                )
+            )
+        capacity = self._archive.capacity()
+        if capacity.stopped:
+            usage, limit = (
+                round(size / MEGABYTE) for size in (capacity.usage_bytes, capacity.limit_bytes)
+            )
+            cause = "The archive has reached its limit"
+            action = "Raise ARCHIVE_LIMIT_MB, provide the space for it, and restart the server."
+            if not capacity.limit_reached:
+                cause = "The disk of the archive has no free space"
+                action = "Free space on the disk of the archive, or move the archive."
+            alerts.append(
+                Alert(
+                    AlertCode.ARCHIVE_CAPACITY,
+                    f"{cause}; it uses {usage} of {limit} MB. New notices are returned but not"
+                    " archived. Nothing that is archived is deleted.",
+                    action,
+                )
+            )
+        if self._write_failed:
+            alerts.append(
+                Alert(
+                    AlertCode.ARCHIVE_WRITE_FAILED,
+                    "Something could not be written to the archive and is not kept.",
+                    "Check that the volume of the archive is writable and healthy.",
+                )
+            )
+        if self._session.survey_reminder_seen:
+            alerts.append(
+                Alert(
+                    AlertCode.SURVEY_REMINDER,
+                    "Unanswered surveys wait on the portal. Tell the Student about them.",
+                    "None. The Student answers the surveys on the portal.",
+                )
+            )
+        return alerts
 
     # --- Unread state ------------------------------------------------------------------------
 
@@ -774,6 +991,26 @@ class NoticeService:
         )
 
     # --- Portal ------------------------------------------------------------------------------
+
+    async def _visit(
+        self, answer: _Answer, work: Callable[[_Visit], Awaitable[None]], *, force: bool = False
+    ) -> PortalReport:
+        """Do the work of a call between a fresh list and the restoration of unread notices.
+
+        Raises only if there is no list; `work` puts its own failures into the answer.
+        """
+        call = self._new_call()
+        self._check_hourly_limit()
+        async with self._pacer.lane(call.deadline):
+            visit = _Visit(call, call.deadline, await self._start_list(call), answer, force)
+            try:
+                await work(visit)
+            except Exception:
+                await self._restore_opened(visit)
+                raise
+            await self._restore_opened(visit)
+        portal = self._report(visit.listing)
+        return replace(portal, available_at=answer.available_at or portal.available_at)
 
     def _new_call(self) -> CallContext:
         return CallContext(Deadline.after(self._response_seconds, self._clock))
@@ -929,9 +1166,43 @@ def _with_files(draft: VersionDraft, files: Sequence[StoredAttachment]) -> Versi
 def _take(known: list[StoredAttachment], link: AttachmentLink) -> StoredAttachment | None:
     """Take a file out of those that are known already."""
     for position, file in enumerate(known):
-        if (file.file_name, file.displayed_size) == (link.file_name, link.displayed_size):
+        if _looks_like(file, link):
             return known.pop(position)
     return None
+
+
+def _looks_like(file: StoredAttachment, other: StoredAttachment | AttachmentLink) -> bool:
+    return (file.file_name, file.displayed_size) == (other.file_name, other.displayed_size)
+
+
+def _text_of(detail: NoticeDetail) -> VersionContent:
+    """The content of an open notice without its files."""
+    return VersionContent(
+        title=detail.title,
+        body_text=detail.body_text,
+        sender=detail.sender,
+        category=detail.category,
+        period=detail.period,
+        attachments=(),
+    )
+
+
+def _not_kept(link: AttachmentLink, status: AttachmentStatus) -> StoredAttachment:
+    return StoredAttachment(
+        id=new_attachment_id(),
+        file_name=link.file_name,
+        media_type=_media_type(link.file_name),
+        size=None,
+        displayed_size=link.displayed_size,
+        sha256=None,
+        status=status,
+    )
+
+
+def _returned_file(
+    file: StoredAttachment, content: ContentHandle, source: Source
+) -> ReturnedAttachment:
+    return ReturnedAttachment(file.id, file.file_name, file.media_type, content, source)
 
 
 def _media_type(file_name: str, announced: str | None = None) -> str:

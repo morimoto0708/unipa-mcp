@@ -341,6 +341,14 @@ class Archive:
     def incomplete_version(self, notice_id: str) -> StoredVersion | None:
         return self._version("notice_id = ? AND NOT complete", notice_id)
 
+    def version_of(self, attachment_id: str) -> StoredVersion | None:
+        """The complete version that an attachment belongs to."""
+        return self._version(
+            "complete AND (notice_id, number) IN"
+            " (SELECT notice_id, version FROM attachments WHERE id = ?)",
+            attachment_id,
+        )
+
     def versions(self, notice_id: str) -> list[tuple[int, datetime]]:
         """Number and time of each complete version, oldest first."""
         rows = self._db.execute(
@@ -413,7 +421,7 @@ class Archive:
                     file.media_type,
                     file.size,
                     file.displayed_size,
-                    file.sha256,
+                    file.sha256 if file.status is AttachmentStatus.ARCHIVED else None,
                     file.status,
                 )
                 for position, file in enumerate(content.attachments)
@@ -432,7 +440,7 @@ class Archive:
             (_text(at), version.notice_id, version.number),
         )
         for known, fetched in pairs:
-            if known.sha256 is None and fetched.sha256 is not None:
+            if known.sha256 is None and fetched.status is AttachmentStatus.ARCHIVED:
                 self._db.execute(
                     "UPDATE attachments SET media_type = ?, size = ?, sha256 = ?, status = ?"
                     " WHERE id = ?",

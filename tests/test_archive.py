@@ -583,3 +583,32 @@ def test_a_failed_write_changes_nothing_and_quotes_nothing(
     assert archive.records() == before
     [known] = match([entry("marker")], archive.records())
     assert isinstance(known, Certain)
+
+
+def test_the_hash_of_a_file_that_is_not_kept_is_only_compared(
+    archive: Archive, clock: FakeClock, notice: str
+) -> None:
+    seen = replace(missing(), sha256="0" * 64, size=5, status=AttachmentStatus.CAPACITY)
+    archive.save_version(notice, draft(clock, missing()))
+    assert archive.save_version(notice, draft(clock, seen)).change is Change.UNCHANGED
+    archive.save_version(notice, draft(clock, seen, missing("b.pdf")))
+    for number in (1, 2):
+        version = archive.version(notice, number)
+        assert version
+        assert version.content.attachments[0].sha256 is None
+        assert version.content.attachments[0].status is not AttachmentStatus.ARCHIVED
+
+
+def test_an_attachment_is_found_with_its_version(
+    archive: Archive, clock: FakeClock, notice: str
+) -> None:
+    file, other = store(archive, b"1"), missing("b.pdf")
+    archive.save_version(notice, draft(clock, file))
+    archive.save_version(notice, draft(clock, other, body="new"))
+    found = archive.version_of(file.id)
+    assert found
+    assert (found.notice_id, found.number, found.content.attachments) == (notice, 1, (file,))
+    assert archive.version_of(new_attachment_id()) is None
+    partly = store(archive, b"3")
+    archive.save_version(notice, draft(clock, partly, body="newer", complete=False))
+    assert archive.version_of(partly.id) is None

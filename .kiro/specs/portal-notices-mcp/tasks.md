@@ -196,7 +196,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when tests with a slow fake portal show partial results within the limit and a repeated call that downloads only what is missing
   - _Boundary: NoticeService_
   - _Requirements: 8.9, 8.10_
-- [ ] 4.6 Return attachments and keep working while archiving is stopped
+- [x] 4.6 Return attachments and keep working while archiving is stopped
   - Serve archived attachments without portal access and fetch others from the portal through the same unread protection
   - Archive an attachment that was skipped earlier once archiving is possible again
   - Done when list, notices, forced fetch, and attachments all work with a full archive, and a missing attachment gives a reason
@@ -293,6 +293,9 @@ The name and address of the university stay in git-ignored files. They must not 
 - `NoticeBoard.open` marks an unread notice as read even if it raises; always call `restore_unread` afterwards, and for `IdentityMismatch` also for its `affected` entries.
 - After a file could not be downloaded, the portal has left the page of the notice: `NoticeBoard` raises `SessionExpired` until `fetch_list` is called again.
 - Different notices with one key stay ambiguous, so every fetch of them settles by content. While nothing can be archived, `NoticeService` compares with the content it keeps in memory, otherwise two notices could get one identifier.
-- The test helpers `Bench` and `run` are in `tests/support.py`.
+- `ListResult`, `NoticeResult`, and `AttachmentResult` may have failures next to their content, for example `unread_not_restored` with the identifier of a notice. `InvalidArguments` and `CursorExpired` are raised instead, as they concern the whole call.
+- `App` must call `NoticeService.restore_leftovers` at startup and wait for `finish` at shutdown, both inside the running event loop.
+- `FakeClock.sleep` lets other tasks run; without that, a test cannot interrupt portal work. `slow_down` in `tests/support.py` imitates slow answers and time limits.
+- The test helpers `Bench`, `Desk`, and `run` are in `tests/support.py`.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.
