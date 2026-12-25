@@ -38,7 +38,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when hand-made pages of each kind, including maintenance and server error pages, are classified correctly
   - _Boundary: Pages_
   - _Requirements: 1.10_
-- [ ] 2.3 Build a provisional fake portal for tests
+- [x] 2.3 Build a provisional fake portal for tests
   - Imitate login, changing tokens, session expiry, rejected credentials, maintenance, and redirects, and record every request
   - Add a provisional notice list, detail, unread toggle, and attachment modelled on the reference implementation, with marker texts; 3.7 replaces them with the recorded structure
   - Done when a test can log in to it, and a request with an outdated token is refused
