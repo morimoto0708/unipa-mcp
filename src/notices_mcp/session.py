@@ -1,0 +1,242 @@
+"""The login to the portal, and every request that is sent to it."""
+
+import asyncio
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Self
+from urllib.parse import urljoin
+
+import httpx2
+from pydantic import SecretStr
+
+from notices_mcp.models import (
+    CallContext,
+    Clock,
+    CredentialsRejected,
+    DeadlineReached,
+    PortalUnavailable,
+    SessionExpired,
+    SessionFailed,
+    StateStore,
+)
+from notices_mcp.pacer import Pacer
+from notices_mcp.pages import (
+    PASSWORD_FIELD,
+    USER_ID_FIELD,
+    FormState,
+    PageKind,
+    classify,
+    form_state,
+    login_form,
+    menu_id,
+)
+
+_MAX_REDIRECTS = 5
+_REQUEST_TIMEOUT = 30.0
+
+
+@dataclass(frozen=True, slots=True)
+class PortalPage:
+    """A page that is opened from the main menu. Without a label it is the top page."""
+
+    menu_label: str | None
+
+
+TOP_PAGE = PortalPage(menu_label=None)
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadRequest:
+    form: str
+    fields: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadStream:
+    size: int | None
+    media_type: str
+    _response: httpx2.Response = field(repr=False)
+
+    def chunks(self) -> AsyncIterator[bytes]:
+        return self._response.aiter_bytes(64 * 1024)
+
+
+class PortalSession:
+    """Keeps one login and reuses it. Calls must hold the pacer's lane.
+
+    The portal remembers which page is open, so requests build on each other: `submit` and
+    `download` act on the page that the previous request returned.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        user_id: SecretStr,
+        password: SecretStr,
+        pacer: Pacer,
+        store: StateStore,
+        clock: Clock,
+        transport: httpx2.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url
+        self._user_id = user_id
+        self._password = password
+        self._pacer = pacer
+        self._store = store
+        self._clock = clock
+        self._page: FormState | None = None
+        self._client = httpx2.AsyncClient(
+            transport=transport,
+            headers={"User-Agent": "notices-mcp"},
+            timeout=_REQUEST_TIMEOUT,
+            follow_redirects=False,
+            trust_env=False,
+        )
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self._client.aclose()
+
+    async def open_page(self, page: PortalPage, call: CallContext) -> str:
+        """Open a page, and log in first if that is necessary."""
+        while True:
+            if self._page is None:
+                await self._log_in(call)
+            try:
+                return await self._navigate(page, call)
+            except SessionExpired:
+                continue  # a second expiry in the same call raises SessionFailed instead
+
+    async def submit(self, form: str, fields: Mapping[str, str], call: CallContext) -> str:
+        """Send a form of the open page and return the page that follows."""
+        page = self._open_page_or_expired()
+        html = await self._fetch("POST", page.action, {**page.fields, form: form, **fields}, call)
+        self._check_page(html, call)
+        self._page = form_state(html)
+        return html
+
+    @asynccontextmanager
+    async def download(
+        self, request: DownloadRequest, call: CallContext
+    ) -> AsyncGenerator[DownloadStream]:
+        """Receive a file. The open page stays the same, unless the portal sends a page instead."""
+        page = self._open_page_or_expired()
+        fields = {**page.fields, request.form: request.form, **request.fields}
+        async with self._request("POST", page.action, fields, call) as response:
+            media_type = response.headers.get("content-type", "").partition(";")[0].strip()
+            if media_type == "text/html" and "content-disposition" not in response.headers:
+                await response.aread()
+                self._check_page(response.text, call)
+                self._page = form_state(response.text)  # the portal has moved on to this page
+                raise PortalUnavailable("the portal sent a page instead of a file")
+            length = response.headers.get("content-length", "")
+            encoded = "content-encoding" in response.headers
+            size = int(length) if length.isdecimal() and not encoded else None
+            yield DownloadStream(size, media_type or "application/octet-stream", response)
+
+    # --- Login and navigation --------------------------------------------------------------
+
+    async def _log_in(self, call: CallContext) -> None:
+        self._client.cookies.clear()
+        html = await self._fetch("GET", self._base_url, None, call)
+        if classify(html, after_login=False) is not PageKind.LOGIN:
+            raise PortalUnavailable("the portal does not show its login page")
+        form = login_form(html)
+        credentials = {
+            USER_ID_FIELD: self._user_id.get_secret_value(),
+            PASSWORD_FIELD: self._password.get_secret_value(),
+        }
+        html = await self._fetch("POST", form.action, {**form.fields, **credentials}, call)
+        match classify(html, after_login=True):
+            case PageKind.PORTAL:
+                self._page = form_state(html)
+            case PageKind.LOGIN_REJECTED:
+                raise CredentialsRejected("the portal rejected the user ID or the password")
+            case _:
+                raise PortalUnavailable("the portal did not complete the login")
+
+    async def _navigate(self, page: PortalPage, call: CallContext) -> str:
+        # The menu is always used from the top page, as the portal may show surveys after login.
+        html = await self.submit(
+            "headerForm", {"rx.sync.source": "headerForm:logo", "headerForm:logo": ""}, call
+        )
+        if page.menu_label is None:
+            return html
+        fields = {
+            "menuForm:mainMenu": "menuForm:mainMenu",
+            "rx.sync.source": "menuForm:mainMenu",
+            "menuForm:mainMenu_menuid": menu_id(html, page.menu_label),
+        }
+        return await self.submit("menuForm", fields, call)
+
+    def _open_page_or_expired(self) -> FormState:
+        if self._page is None:
+            raise SessionExpired("no portal page is open")
+        return self._page
+
+    def _check_page(self, html: str, call: CallContext) -> None:
+        kind = classify(html, after_login=False)
+        if kind is PageKind.PORTAL:
+            return
+        self._page = None
+        if kind is not PageKind.LOGIN:
+            raise PortalUnavailable("the portal sent an unknown page")
+        if call.relogin_used:
+            raise SessionFailed("the session still looks expired after a new login")
+        call.relogin_used = True
+        raise SessionExpired("the portal session has expired")
+
+    # --- HTTP ------------------------------------------------------------------------------
+
+    async def _fetch(
+        self, method: str, address: str, fields: Mapping[str, str] | None, call: CallContext
+    ) -> str:
+        async with self._request(method, address, fields, call) as response:
+            await response.aread()
+            return response.text
+
+    @asynccontextmanager
+    async def _request(
+        self, method: str, address: str, fields: Mapping[str, str] | None, call: CallContext
+    ) -> AsyncGenerator[httpx2.Response]:
+        """Send a request, follow redirects within the portal, and hide details of failures.
+
+        Every request takes its own turn at the pacer, redirects included.
+        """
+        url = self._portal_url(self._base_url, address)
+        try:
+            for _ in range(_MAX_REDIRECTS + 1):
+                await self._pacer.request_slot(call.deadline)
+                async with asyncio.timeout(call.deadline.remaining(self._clock)):
+                    async with self._client.stream(method, url, data=fields) as response:
+                        if not response.has_redirect_location:
+                            if response.is_error:
+                                raise PortalUnavailable("the portal answered with an error status")
+                            yield response
+                            return
+                        if method != "GET" and response.status_code in (307, 308):
+                            raise PortalUnavailable("the portal asked to send a form elsewhere")
+                        url = self._portal_url(url, response.headers["location"])
+                        method, fields = "GET", None
+            raise PortalUnavailable("the portal redirects endlessly")
+        except TimeoutError:
+            self._page = None
+            raise DeadlineReached("the portal did not answer within the response time") from None
+        except httpx2.HTTPError, httpx2.InvalidURL:
+            self._page = None
+            raise PortalUnavailable("the connection to the portal failed") from None
+
+    def _portal_url(self, base: str, address: str) -> str:
+        """Resolve an address, and refuse everything outside the portal's own origin."""
+        try:
+            target = httpx2.URL(urljoin(base, address))
+        except httpx2.InvalidURL, ValueError:
+            raise PortalUnavailable("the portal sent an invalid address") from None
+        portal = httpx2.URL(self._base_url)
+        if (target.scheme, target.host, target.port) != (portal.scheme, portal.host, portal.port):
+            raise PortalUnavailable("the portal pointed to an address outside itself")
+        return str(target)

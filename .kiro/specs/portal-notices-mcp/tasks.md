@@ -44,7 +44,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when a test can log in to it, and a request with an outdated token is refused
   - _Boundary: Fake portal_
   - _Requirements: 1.4, 1.10_
-- [ ] 2.4 Log in, keep the session, and send all requests through the limits
+- [x] 2.4 Log in, keep the session, and send all requests through the limits
   - Reuse a valid session, log in again at most once per call, and stop when it still looks expired
   - Refuse redirects and downloads outside the configured portal origin
   - Done when tests against the fake portal show one login for several calls, one new login after an expiry, and a stop after a second expiry in the same call
