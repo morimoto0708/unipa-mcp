@@ -135,7 +135,7 @@ Everybody who has the token can read your notices. To replace it, delete `secret
 
 ## Check with invented notices
 
-This checks the container and the connection of a client without the portal, and needs no credentials for it. A project name of its own keeps the invented notices apart from your real archive. Run all of it in one shell in the directory of the project:
+This checks the container and the connection of a client without the portal, and needs no credentials for it. A project name of its own keeps the invented notices apart from your real archive. Run all of it in one shell in the directory of the project. If you have to open a new shell, run only the two `export` lines again before you go on:
 
 ```sh
 export COMPOSE_PROJECT_NAME=notices-check HOST_ADDRESS= HOST_PORT=8766 ARCHIVE_PATH=
