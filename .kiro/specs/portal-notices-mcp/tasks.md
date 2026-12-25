@@ -7,7 +7,7 @@ Prerequisite: the repository has an initial commit that contains the specificati
 The name and address of the university stay in git-ignored files. They must not appear in code, tests, tracked documents, or commit messages.
 
 - [ ] 1. Foundation: project, settings, and shared types
-- [ ] 1.1 Set up the Python project and its checks
+- [x] 1.1 Set up the Python project and its checks
   - Install uv for the current user account first; the development machine has neither uv nor Python 3.14
   - Pin the runtime libraries named in the design, and pytest, Ruff, and strict pyright for development, in a lock file
   - Exclude secret files, local settings, probe output, and archive data from version control and from the container build context

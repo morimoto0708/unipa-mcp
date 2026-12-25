@@ -1,0 +1,43 @@
+[project]
+name = "notices-mcp"
+version = "0.1.0"
+description = "Self-hosted MCP server for reading notices on a university portal"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "beautifulsoup4>=4.15,<5",
+    "html5lib>=1.1,<2",
+    "httpx2>=2.18,<3",
+    "mcp>=2.4,<3",
+    "pydantic>=2.14,<3",
+    "uvicorn>=0.58,<1",
+]
+
+[dependency-groups]
+dev = ["pyright", "pytest", "ruff"]
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests", "tools"]
+addopts = "-q"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = [".claude", ".kiro"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"] # Japanese text uses full-width characters
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+include = ["src", "tests", "tools"]
+pythonVersion = "3.14"
