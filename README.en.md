@@ -13,7 +13,7 @@ A self-hosted MCP server that lets an MCP client, such as Claude, read the notic
 > [!IMPORTANT]
 > The server supports one portal, which runs UNIVERSAL PASSPORT RX, and has been developed for that one only. Portals of other universities have not been tested and are not supported.
 >
-> The project is not released yet. The connection from Claude through HTTPS is still to be checked.
+> The project is not released yet.
 
 Run it only on a machine that you manage yourself, because it holds your portal credentials. Follow the rules of your university for automated access, and do not raise the access limits without need.
 
@@ -104,7 +104,7 @@ location = /notices/mcp {
 
 The address for Claude is then `https://notices.example/notices/mcp`. The server also accepts requests from which the proxy has already removed the path.
 
-- `Host` must arrive unchanged and equal `PUBLIC_HOST`; otherwise the server answers 421.
+- `Host` must arrive unchanged and equal `PUBLIC_HOST`; otherwise the server answers 421. It answers 404 if `PUBLIC_PATH` does not match the path, or if the server was not restarted after the change.
 - `proxy_read_timeout` must be longer than `RESPONSE_TIME_SECONDS`.
 - Admit only the addresses that need the server, so that the token alone is not enough. Anthropic publishes [the addresses that Claude connects from](https://platform.claude.com/docs/en/api/ip-addresses). In nginx, write one `allow` line into the `location` block for each of them and for every computer on which you use Claude Code, and then `deny all;`.
 

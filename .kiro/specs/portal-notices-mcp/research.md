@@ -181,6 +181,14 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - **Restart**: the token stayed the same.
 - **Still open**: a tool call to the portal with this installation, and the README section with invented notices in its new form.
 
+### claude.ai through HTTPS with the real portal, 2026-12-25
+- **Setup**: nginx on the same host with a path in front of `/mcp`, and a custom connector in claude.ai with the token as API key, sent as `Authorization: Bearer`.
+- **Result**: the Student reported that the list, a notice, and an attachment were read correctly, and that the notice was still unread in the browser. The sizes of the attachments were not reported, so the upper limit of G10 is still unknown for claude.ai.
+- **Requests of claude.ai**: they came from `160.79.106.x`, inside the published range `160.79.104.0/21`. A first request without a token was followed by requests for `/.well-known/oauth-…`; closing those without an answer did no harm. With the token, an `Origin` header was no obstacle.
+- **First failure**: the server answered 404 because `PUBLIC_PATH` was not in effect. The README now names this case.
+- **Requests for a first complete reading**, measured with the fake portal and 30 notices: 1.4 per notice that is read and has no file, 3.2 if it is unread, 6.7 with two files, and 9.5 if it is also unread. The 89 notices of the portal therefore need several hundred, more than the default of 200 per hour.
+- **Still open for 6.5**: a scheduled run, the size limit in claude.ai, and the list date against the posting period.
+
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
 - **Findings**: Nothing usable; results were about other products.

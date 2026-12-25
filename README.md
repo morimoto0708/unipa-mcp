@@ -13,7 +13,7 @@
 > [!IMPORTANT]
 > 対応しているのは、UNIVERSAL PASSPORT RXで動く1つのポータルだけです。開発もそのポータルだけを対象にしています。ほかの大学のポータルでは試しておらず、対応していません。
 >
-> まだ正式公開前です。HTTPSを通したClaudeからの接続の確認が残っています。
+> まだ正式公開前です。
 
 ポータルの認証情報を置くので、必ず自分で管理しているマシンで動かしてください。自動アクセスについては大学の規則に従い、必要がないのにアクセスの上限を引き上げないでください。
 
@@ -104,7 +104,7 @@ location = /notices/mcp {
 
 この場合、Claudeに登録するアドレスは`https://notices.example/notices/mcp`です。プロキシがパスを取り除いて転送する構成でも動きます。
 
-- `Host`は書き換えずに転送し、`PUBLIC_HOST`と一致させてください。一致しないと、サーバーは421を返します。
+- `Host`は書き換えずに転送し、`PUBLIC_HOST`と一致させてください。一致しないと、サーバーは421を返します。`PUBLIC_PATH`がパスと合っていないときや、変更後に再起動していないときは404を返します。
 - `proxy_read_timeout`は`RESPONSE_TIME_SECONDS`より長くしてください。
 - 守りをトークンだけに頼らないよう、必要なアドレスからの接続だけを許可してください。Claudeの接続元は、Anthropicが[一覧を公開しています](https://platform.claude.com/docs/en/api/ip-addresses)。nginxでは`location`ブロックに、その各アドレスと、Claude Codeを使う各マシンのアドレスを1つずつ`allow`の行で書き、最後に`deny all;`と書きます。
 
