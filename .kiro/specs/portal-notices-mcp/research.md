@@ -170,7 +170,9 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - **List**: `current`, 89 of 89 notices, 8.2 seconds including the login and the reminder of surveys (`survey_reminder`).
 - **One unread notice**: fetched from the portal with both attachments archived, no failures, 20.6 seconds. In the browser it was still unread.
 - **Log**: only times, tool names, counts, and codes.
-- **Still open for 6.5**: several unread notices in one call, the request count, the list date against the posting period, and claude.ai with HTTPS.
+- **Two unread notices in one call**: no failures; the Student reported no problem.
+- **Requests**: 53 in 14 minutes for one login, at least two lists, and three notices with their attachments, of 200 allowed in an hour.
+- **Still open for 6.5**: the list date against the posting period, and claude.ai with HTTPS.
 
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
@@ -181,7 +183,7 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - **Findings**: 500 synthetic entries (166 KB): `html5lib` 0.22 s, `html.parser` 0.09 s, same result. No deprecation warning on Python 3.14.
 - **Implications**: Speed is irrelevant next to the 1-second request interval. `html5lib` stays because it follows browser rules and the reference implementation used it on real RX pages. `lxml` was not measured.
 
-### Compose secrets
+### Compose secrets (no longer used since 5.8)
 - **Sources Consulted**: https://docs.docker.com/reference/compose-file/container-spec/ ; https://www.github.com/moby/moby/issues/40046 ; Docker forum threads
 - **Findings**: File-based secrets are bind mounts. Users report that `uid`, `gid`, and `mode` are ignored outside Swarm. Not tested here, because the development user cannot use Docker.
 - **Implications**: The README sets permissions on the host files; the container test confirms it.

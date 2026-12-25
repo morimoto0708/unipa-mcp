@@ -13,7 +13,7 @@
 > [!IMPORTANT]
 > 対応しているのは、UNIVERSAL PASSPORT RXで動く1つのポータルだけです。開発もそのポータルだけを対象にしています。ほかの大学のポータルでは試しておらず、対応していません。
 >
-> まだ正式公開前です。コンテナの確認と、完成したサーバーを実際のポータルにつなぐ確認が残っています。
+> まだ正式公開前です。HTTPSを通したClaudeからの接続の確認が残っています。
 
 ポータルの認証情報を置くので、必ず自分で管理しているマシンで動かしてください。自動アクセスについては大学の規則に従い、必要がないのにアクセスの上限を引き上げないでください。
 
@@ -21,49 +21,57 @@
 
 Docker Composeが使えるLinuxサーバー（ARM64またはx86-64）、ドメイン名、HTTPSを受け持つリバースプロキシが必要です。
 
-### 1. 認証情報のファイル
+### 1. イメージ
 
-サーバーは、ユーザーID、パスワード、アクセストークンをファイルから読みます。プロジェクトのディレクトリで、次のコマンドをbashで実行してください。ユーザーIDとパスワードの入力を求められますが、入力した文字は画面に出ません。
+プロジェクトのディレクトリで実行します。
 
 ```sh
-install -d -m 0700 secrets
-rm -f secrets/mcp_token
-openssl rand -hex 32 > secrets/mcp_token
-for name in portal_user_id portal_password; do
-  rm -f "secrets/$name"
-  IFS= read -rsp "$name: " value; echo
-  printf '%s' "$value" > "secrets/$name"
-done
-unset value
-chmod 0444 secrets/*
+docker build -t universal-passport-mcp .
 ```
 
-このディレクトリに入れるのは自分だけです。中のファイルは誰でも読める設定ですが、これは、Dockerがファイルを所有者と権限を変えずにコンテナへ渡し、サーバーがその中でユーザー10001として動くためです。ディレクトリの権限は緩めないでください。`secrets/`はGitの管理対象外で、イメージにも入りません。別の場所に置くときは`SECRETS_DIR`を設定します。
-
-### 2. 設定
+サーバーの動作に必要なのは、このイメージと[docker-compose.yml](docker-compose.yml)だけです。同じ種類のプロセッサを積んだ別のマシンで動かすときは、イメージを転送し、`docker-compose.yml`もコピーします。
 
 ```sh
-cp .env.example .env
+docker save universal-passport-mcp | ssh SERVER docker load
 ```
 
-`PORTAL_BASE_URL`にはポータルのアドレスを`/uprx/`まで含めて書き、`PUBLIC_HOST`にはサーバーのホスト名を書きます。ほかの設定は[.env.example](.env.example)で説明しています。`.env`には、パスワードやトークンを絶対に書かないでください。
+### 2. 起動
 
-保管データは、Dockerが管理するボリュームに入ります。代わりに特定のディレクトリを使うときは、ユーザー10001用に作成し、`ARCHIVE_PATH`を設定します。
+`notices-mcp`のような専用のディレクトリに`docker-compose.yml`を置き、同じ場所に`.env`ファイルを作ります。
 
-```sh
-sudo install -d -m 0700 -o 10001 -g 10001 /srv/notices-archive
+```ini
+PORTAL_BASE_URL='https://portal.example/uprx/'
+PORTAL_USER_ID='your user ID'
+PORTAL_PASSWORD='your password'
 ```
 
-このディレクトリはほかの用途に使わないでください。サーバーは起動するたびに、その中の`cache`ディレクトリを空にします。また、同じ保管データで2つのサーバーを動かさないでください。
-
-### 3. 起動
+ポータルのアドレスは`/uprx/`まで含めて書きます。値を単一引用符で囲むと、`$`や`#`などの文字もそのまま使えます。パスワードに単一引用符が含まれる場合は`\'`と書いてください。`.env`を使わず、`docker-compose.yml`の`${…}`の代わりに直接書いても構いません。その場合は、そのファイルを`.env`と同じように保護してください。直接書くときも値は単一引用符で囲みます。囲まないと、`0123456`のようなユーザーIDが別の数値に変わってしまいます。また、`$`は`$$`、単一引用符は`''`と書きます。パスワードが`\`で終わる場合や、単一引用符の直前に`\`がある場合は、`.env`には書けないので、こちらの方法を使ってください。続いて、サーバーを起動します。
 
 ```sh
-docker compose up -d --build
+chmod 600 .env
+docker compose up -d --wait --wait-timeout 60
 curl http://127.0.0.1:8765/healthz   # HOST_ADDRESSを設定した場合はそのアドレス
 ```
 
-`{"status":"ok"}`と返れば、サーバーは動いています。起動しないときは`docker compose logs`を見てください。足りない設定や誤った設定の名前が出ます。
+`{"status":"ok"}`と返れば、サーバーは動いています。起動しないときは`docker compose logs`を見てください。足りない設定や誤った設定の名前が出ます。残りのファイルは、初回の起動時に自動で作られます。
+
+| パス | 内容 |
+|------|------|
+| `data/` | 保管データ。ほかの用途に使わず、2つのサーバーで共有しないでください。 |
+| `config/config.toml` | そのほかの全設定と、その標準値 |
+| `config/mcp_token` | クライアント用のアクセストークン。インストールごとに異なるランダムな値 |
+
+どちらのディレクトリも、サーバーを動かすユーザー10001が所有し、このユーザーとrootだけが読めます。権限は緩めないでください。なお、このマシンでDockerを使える人は、パスワードも読めます。
+
+### 3. 設定
+
+`config/config.toml`をrootで編集します。HTTPSで接続する場合は、`PUBLIC_HOST`にサーバーのホスト名を書きます。ほかの設定はそのままで構いません。編集したら、サーバーを再起動します。
+
+```sh
+docker compose restart
+```
+
+`.env`か`docker-compose.yml`を変えたときは、代わりに`docker compose up -d`を実行します。
 
 ### 4. HTTPS
 
@@ -84,7 +92,7 @@ server {
 }
 ```
 
-ほかのサービスと同じホスト名を使うときは、`/notices`のようなパスを決めます。`.env`に`PUBLIC_PATH=/notices`と書いて`docker compose up -d`を実行し、既存の`server`ブロックに次を加えます。
+ほかのサービスと同じホスト名を使うときは、`/notices`のようなパスを決めます。`config/config.toml`に`PUBLIC_PATH = "/notices"`と書いて`docker compose restart`を実行し、既存の`server`ブロックに次を加えます。
 
 ```nginx
 location = /notices/mcp {
@@ -121,61 +129,59 @@ Claudeでの登録手順です（2026年12月時点。TeamプランとEnterprise
 
 1. [Connectors](https://claude.ai/customize/connectors)を開き、**+ Add**、**Add custom connector**の順に選びます。
 2. `https://notices.example/mcp`のホスト名を自分のものに替えて入力します。パスを決めた場合はパスも含めます。アドレスにトークンを入れないでください。
-3. **Sign-in method**で**API key**を選んで`secrets/mcp_token`の中身を貼り付け、**Send as**で**Authorization: Bearer**を選びます。
+3. **Sign-in method**で**API key**を選んで`config/mcp_token`の中身（`sudo cat config/mcp_token`で表示）を貼り付け、**Send as**で**Authorization: Bearer**を選びます。
 4. **Add**を押し、Claudeに掲示の一覧を頼んでみます。
 
 Claude Codeでは次のコマンドを使います。
 
 ```sh
-claude mcp add --transport http notices https://notices.example/mcp \
-  --header "Authorization: Bearer $(cat secrets/mcp_token)"
+claude mcp add --scope user --transport http notices https://notices.example/mcp \
+  --header "Authorization: Bearer $(sudo cat config/mcp_token)"
 ```
 
-トークンを持っている人は、誰でもあなたの掲示を読めます。トークンを替えるときは、`secrets/mcp_token`を消し、手順1の`openssl`と`chmod`のコマンドをもう一度実行してから、`docker compose up -d --force-recreate`を実行します。既存のコネクタのサインイン設定は変更できないので、コネクタは一度削除して登録し直してください。
+トークンを持っている人は、誰でもあなたの掲示を読めます。トークンを替えるときは、`config/mcp_token`を消して`docker compose restart`を実行します。新しいトークンが自動で作られます。既存のコネクタのサインイン設定は変更できないので、コネクタは一度削除して登録し直してください。
 
 ## 架空の掲示で動作を確認する
 
-ポータルにつながずに、コンテナとクライアントの接続を確かめる手順です。ポータルの認証情報は要りません。専用のプロジェクト名を使うので、架空の掲示が本番の保管データに混ざることもありません。プロジェクトのディレクトリで、すべて同じシェルで実行してください。シェルを開き直したときは、続ける前に`export`の2行だけをもう一度実行します。
+ポータルにつながずに、コンテナとクライアントの接続を確かめる手順です。ポータルの認証情報は要りません。専用のディレクトリを使うので、架空の掲示が本番の保管データに混ざることもありません。イメージをビルドしてから、プロジェクトのディレクトリで実行してください。
 
 ```sh
-export COMPOSE_PROJECT_NAME=notices-check HOST_ADDRESS= HOST_PORT=8766 ARCHIVE_PATH=
-export PORTAL_BASE_URL=https://portal.invalid/uprx/ SECRETS_DIR="$HOME/notices-check-secrets"
-install -d -m 0700 "$SECRETS_DIR"
-rm -f "$SECRETS_DIR"/{portal_user_id,portal_password,mcp_token}
-echo nobody > "$SECRETS_DIR/portal_user_id"
-echo nothing > "$SECRETS_DIR/portal_password"
-openssl rand -hex 32 > "$SECRETS_DIR/mcp_token"
-chmod 0444 "$SECRETS_DIR"/*
-docker compose build
-docker compose run --rm -T --entrypoint python notices-mcp - /data < tools/dummy_archive.py
+mkdir notices-check
+cp docker-compose.yml notices-check/
+cd notices-check
+cat > .env <<'END'
+PORTAL_BASE_URL=https://portal.invalid/uprx/
+PORTAL_USER_ID=nobody
+PORTAL_PASSWORD=nothing
+HOST_PORT=8766
+END
+docker compose run --rm -T --entrypoint python uniparx-mcp - /data < ../tools/dummy_archive.py
 docker compose up -d
 ```
 
-最後から2番目のコマンドは、添付ファイルごとに合言葉を表示します。合言葉はクライアントに教えないでください。クライアントが合言葉を答えられれば、ファイルを読めたと分かります。続いて、新しいトークンでポート8766に接続します。同じマシンのClaude Codeなら次のとおりです。
+最後から2番目のコマンドは、添付ファイルごとに合言葉を表示します。合言葉はクライアントに教えないでください。クライアントが合言葉を答えられれば、ファイルを読めたと分かります。続いて、この環境のトークンでポート8766に接続します。同じマシンのClaude Codeなら次のとおりです。
 
 ```sh
 claude mcp add --transport http notices-check http://127.0.0.1:8766/mcp \
-  --header "Authorization: Bearer $(cat "$SECRETS_DIR/mcp_token")"
+  --header "Authorization: Bearer $(sudo cat config/mcp_token)"
 ```
 
 `list_notices`はポータルにつながらないので、状態を`stale`と報告し、架空の掲示を表示します。いちばん大きい添付ファイルは`MAX_BINARY_BYTES`の標準値を超えています。そのためバイナリでは取得を断られ、base64で多数に分割した形でだけ取得できます。
 
-終わったら、同じシェルで、接続の設定、コンテナ、架空の掲示を消します。
+終わったら、`notices-check`の中で、接続の設定、コンテナ、架空の掲示を消します。
 
 ```sh
 claude mcp remove notices-check
-docker compose down --volumes
-rm -f "$SECRETS_DIR"/{portal_user_id,portal_password,mcp_token} && rmdir "$SECRETS_DIR"
-unset COMPOSE_PROJECT_NAME HOST_ADDRESS HOST_PORT ARCHIVE_PATH PORTAL_BASE_URL SECRETS_DIR
+docker compose down
+cd ..
+sudo rm -r notices-check
 ```
-
-`--volumes`は、最初の行で名前を付けたプロジェクトの保管データを消します。これらの変数を設定していないシェルで実行すると、本番の保管データが消えます。
 
 ## 運用
 
 ### 保管データの中身
 
-保管データには、個人宛を含む掲示と添付ファイルが入っています。暗号化されないので、暗号化したディスクを使ってください。認証情報は入っていません。ただし、ポータルに認証情報を拒否された後は、認証情報が変わったことに気づくための、ソルト付きの照合値が入ります。
+保管データには、個人宛を含む掲示と添付ファイルが入っています。暗号化されないので、暗号化したディスクを使ってください。認証情報は入っていません。ただし、ポータルに認証情報を拒否された後は、認証情報が変わったことに気づくための、ソルト付きの照合値が入ります。認証情報があるのは`.env`だけです。
 
 ### ログ
 
@@ -183,34 +189,29 @@ unset COMPOSE_PROJECT_NAME HOST_ADDRESS HOST_PORT ARCHIVE_PATH PORTAL_BASE_URL S
 
 ### バックアップ
 
-データが食い違わないよう、サーバーを止めてからコピーします。実行中の呼び出しがあると、先に掲示を未読へ戻すため、停止に最長75秒かかることがあります。Dockerが管理するボリュームの場合は次のとおりです。
+データが食い違わないよう、サーバーを止めてからコピーします。実行中の呼び出しがあると、先に掲示を未読へ戻すため、停止に最長75秒かかることがあります。`docker-compose.yml`のあるディレクトリで実行してください。
 
 ```sh
 docker compose stop
-(umask 077; docker run --rm -v notices-mcp_archive:/data:ro python:3.14-slim-trixie \
-  tar -C /data -cz . > notices-backup.tar.gz)
+sudo sh -c 'umask 077; tar -czf notices-backup.tar.gz data config'
 docker compose start
 ```
 
-`ARCHIVE_PATH`を設定している場合は、ここでも復元のときも、`notices-mcp_archive`をそのパスに置き換えます。バックアップの中の掲示は暗号化されていないので、暗号化して保存してください。
+バックアップの中の掲示とトークンは暗号化されていないので、暗号化して保存してください。`.env`は含まれません。
 
-空の保管場所に復元するには、次のようにします。
+復元するときは、`data`と`config`がないディレクトリに`docker-compose.yml`と`.env`を置き、そこで次を実行します。
 
 ```sh
-docker compose down
-docker run --rm -i -v notices-mcp_archive:/data python:3.14-slim-trixie \
-  tar -C /data -xz < notices-backup.tar.gz
+sudo tar -xpzf notices-backup.tar.gz
 docker compose up -d
 ```
-
-`docker compose down -v`を実行すると、ボリュームと一緒に保管データも消えます。
 
 ### 警告 `archive_capacity`: 保管場所がいっぱい
 
 サーバーは新しい保管を止めますが、保管済みのものは消しません。新しい掲示は、引き続きポータルから直接取得して返します。使用量と上限は警告に書かれています。
 
-- 上限に達した場合は、`df -h`でディスクの空きを確かめ、`.env`の`ARCHIVE_LIMIT_MB`を増やして`docker compose up -d`を実行します。
-- ディスクがいっぱいの場合は、空きを作ります。空きができると、サーバーは自動で保管を再開します。保管場所を移すときは、サーバーを止め、所有者を保つ`sudo cp -a`で新しいディレクトリにコピーし、`ARCHIVE_PATH`を設定して`docker compose up -d`を実行します。
+- 上限に達した場合は、`df -h`でディスクの空きを確かめ、`config/config.toml`の`ARCHIVE_LIMIT_MB`を増やして`docker compose restart`を実行します。
+- ディスクがいっぱいの場合は、空きを作ります。空きができると、サーバーは自動で保管を再開します。保管場所を移すときは、サーバーを止め、所有者を保つ`sudo cp -a`で`data`を新しい場所にコピーし、`docker-compose.yml`の`./data`を新しいパスに書き換えて、`docker compose up -d`を実行します。
 
 保管を止めている間に取得した掲示は、ポータルに残っているうちにもう一度取得すると保管されます。
 
@@ -218,16 +219,16 @@ docker compose up -d
 
 アカウントがロックされないよう、サーバーは一度拒否されるとログインをやめます。再起動しても再開しません。保管済みの掲示は引き続き読めます。まず、ブラウザでログインできるかを確かめてください。
 
-- ユーザーIDかパスワードが間違っていた場合や変わった場合は、セットアップの手順1の`for`から`chmod`までをもう一度実行し、`docker compose up -d --force-recreate`を実行します。サーバーは変更に気づき、ログインを再開します。
+- ユーザーIDかパスワードが間違っていた場合や変わった場合は、`.env`を直して`docker compose up -d`を実行します。サーバーは変更に気づき、ログインを再開します。
 - ポータル側の不具合などで、認証情報が正しい場合は、サーバーを動かしたまま停止を解除します。
 
   ```sh
-  docker compose exec notices-mcp python -m notices_mcp clear-login-stop
+  docker compose exec uniparx-mcp python -m notices_mcp clear-login-stop
   ```
 
 ### 警告 `archive_write_failed`: 保管データに書き込めない
 
-`df -h`と`docker compose logs`を確かめてください。`ARCHIVE_PATH`を設定している場合は、ディレクトリの所有者がユーザー10001かどうかも確かめます。
+`df -h`と`docker compose logs`を確かめてください。`sudo ls -ln data`で、ファイルの所有者がユーザー10001かどうかも確かめます。
 
 ### 警告 `survey_reminder`: 未回答のアンケートがある
 
@@ -235,7 +236,7 @@ docker compose up -d
 
 ### 更新
 
-バックアップを取り、プロジェクトの新しい版を取得して、`docker compose up -d --build`を実行します。保管データは残ります。
+バックアップを取り、新しいイメージをビルドするか読み込みます。使っている`docker-compose.yml`を新しい版と見比べてから、`docker compose up -d`を実行します。保管データ、設定、トークンは残ります。
 
 ## 開発
 

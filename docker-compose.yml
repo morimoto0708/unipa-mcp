@@ -1,38 +1,31 @@
-# Settings come from .env, see .env.example. Secrets are files, see README.md.
-name: notices-mcp
+# With the image, this file is all that the server needs. README.md explains the setup.
 
 services:
-  notices-mcp:
-    build: .
-    image: notices-mcp
+  uniparx-mcp:
+    image: universal-passport-mcp
+    pull_policy: never # no registry has it: build or load the image first, see README.md
     restart: unless-stopped
     stop_grace_period: 75s
     ports:
       # By default only the host itself can connect. A reverse proxy adds HTTPS.
       - "${HOST_ADDRESS:-127.0.0.1}:${HOST_PORT:-8765}:8000"
     environment:
+      # Put these three into the file .env next to this one, or write them here instead of ${...},
+      # in single quotes, with $ as $$ and ' as ''. Let nobody else read the file that has them.
       PORTAL_BASE_URL: ${PORTAL_BASE_URL:?set it in .env}
-      PUBLIC_HOST: ${PUBLIC_HOST:-}
-      PUBLIC_PATH: ${PUBLIC_PATH:-}
-      CALL_INTERVAL_SECONDS: ${CALL_INTERVAL_SECONDS:-}
-      REQUEST_INTERVAL_SECONDS: ${REQUEST_INTERVAL_SECONDS:-}
-      REQUESTS_PER_HOUR: ${REQUESTS_PER_HOUR:-}
-      RESPONSE_TIME_SECONDS: ${RESPONSE_TIME_SECONDS:-}
-      MAX_TEXT_CHARS: ${MAX_TEXT_CHARS:-}
-      MAX_BINARY_BYTES: ${MAX_BINARY_BYTES:-}
-      MAX_ARCHIVE_FILE_BYTES: ${MAX_ARCHIVE_FILE_BYTES:-}
-      ARCHIVE_LIMIT_MB: ${ARCHIVE_LIMIT_MB:-}
-      SPOOL_LIMIT_MB: ${SPOOL_LIMIT_MB:-}
-    secrets:
-      - portal_user_id
-      - portal_password
-      - mcp_token
+      PORTAL_USER_ID: ${PORTAL_USER_ID:?set it in .env}
+      PORTAL_PASSWORD: ${PORTAL_PASSWORD:?set it in .env}
     volumes:
-      - ${ARCHIVE_PATH:-archive}:/data
+      # Both directories are created at the first start. Never let two servers share them.
+      - ./data:/data # the archive
+      - ./config:/config # config.toml with all other settings, and mcp_token
     # Temporary copies of attachments that are not archived; SPOOL_LIMIT_MB limits them.
     tmpfs: /tmp
     read_only: true
+    # The server starts as root, gives the two directories to its own user, and continues as that
+    # user without any rights. It needs these three for nothing else.
     cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
       test:
@@ -49,14 +42,3 @@ services:
       options:
         max-size: 10m
         max-file: "3"
-
-volumes:
-  archive:
-
-secrets:
-  portal_user_id:
-    file: ${SECRETS_DIR:-./secrets}/portal_user_id
-  portal_password:
-    file: ${SECRETS_DIR:-./secrets}/portal_password
-  mcp_token:
-    file: ${SECRETS_DIR:-./secrets}/mcp_token

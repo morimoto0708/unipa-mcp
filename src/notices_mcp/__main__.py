@@ -14,7 +14,8 @@ import uvicorn
 
 from notices_mcp.app import App, configure_logging, create_app, open_archive
 from notices_mcp.archive import ArchiveError
-from notices_mcp.config import Settings, SettingsError, load_settings
+from notices_mcp.config import Settings, SettingsError, directories, load_settings
+from notices_mcp.first_start import create_missing_files, leave_root
 from notices_mcp.pacer import SystemClock
 from notices_mcp.session import clear_login_stop
 
@@ -33,6 +34,19 @@ def main(arguments: Sequence[str] | None = None) -> int:
         "clear-login-stop", help="allow logins again after the portal rejected the credentials"
     )
     chosen = parser.parse_args(arguments)
+    try:
+        archive, configuration = directories(os.environ)
+        leave_root([archive, configuration])
+        if chosen.command == "serve":
+            for path in create_missing_files(configuration):
+                print(f"created {path}", flush=True)
+    except OSError as error:
+        print(
+            "the directories of the archive and the configuration cannot be prepared:"
+            f" {type(error).__name__}",
+            file=sys.stderr,
+        )
+        return 1
     try:
         settings = load_settings(os.environ)
         if chosen.command == "serve":

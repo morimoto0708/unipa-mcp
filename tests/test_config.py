@@ -2,27 +2,22 @@ from pathlib import Path
 
 import pytest
 
-from notices_mcp.config import Settings, SettingsError, load_settings
+from notices_mcp.config import FILE_SETTINGS, SettingsError, load_settings
 
-SECRETS = {
-    "PORTAL_USER_ID_FILE": "marker-user",
-    "PORTAL_PASSWORD_FILE": "marker-password",
-    "MCP_TOKEN_FILE": "marker-token-0123456789-0123456789",
-}
+TOKEN = "marker-token-0123456789-0123456789"
 
 
 @pytest.fixture
 def env(tmp_path: Path) -> dict[str, str]:
-    values = {
-        "PORTAL_BASE_URL": "https://portal.example/uprx/",
-        "ARCHIVE_DIR": str(tmp_path / "archive"),
-    }
     (tmp_path / "archive").mkdir()
-    for name, secret in SECRETS.items():
-        path = tmp_path / name.lower()
-        path.write_text(secret + "\n")
-        values[name] = str(path)
-    return values
+    (tmp_path / "mcp_token").write_text(TOKEN + "\n")
+    return {
+        "PORTAL_BASE_URL": "https://portal.example/uprx/",
+        "PORTAL_USER_ID": "marker-user",
+        "PORTAL_PASSWORD": "marker-password",
+        "ARCHIVE_DIR": str(tmp_path / "archive"),
+        "CONFIG_DIR": str(tmp_path),
+    }
 
 
 def test_defaults_match_the_specification(env: dict[str, str]) -> None:
@@ -39,19 +34,65 @@ def test_defaults_match_the_specification(env: dict[str, str]) -> None:
     assert settings.public_host == ""
 
 
-def test_secrets_are_read_from_files_without_the_line_break(env: dict[str, str]) -> None:
+def test_the_credentials_come_from_the_environment_and_the_token_from_its_file(
+    env: dict[str, str],
+) -> None:
     settings = load_settings(env)
     assert settings.portal_user_id.get_secret_value() == "marker-user"
     assert settings.portal_password.get_secret_value() == "marker-password"
-    assert settings.mcp_token.get_secret_value() == SECRETS["MCP_TOKEN_FILE"]
+    assert settings.mcp_token.get_secret_value() == TOKEN
 
 
-def test_secret_files_default_to_the_compose_location() -> None:
-    assert Settings.secret_files({}) == {
-        "PORTAL_USER_ID_FILE": Path("/run/secrets/portal_user_id"),
-        "PORTAL_PASSWORD_FILE": Path("/run/secrets/portal_password"),
-        "MCP_TOKEN_FILE": Path("/run/secrets/mcp_token"),
-    }
+def test_a_password_is_taken_as_it_is(env: dict[str, str]) -> None:
+    password = " $a${b}#'\"\\ä "
+    assert load_settings(
+        env | {"PORTAL_PASSWORD": password}
+    ).portal_password.get_secret_value() == (password)
+
+
+def test_the_file_gives_settings_and_the_environment_goes_first(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    (tmp_path / "config.toml").write_text(
+        'PUBLIC_HOST = "notices.example"\nREQUESTS_PER_HOUR = 50\nREQUEST_INTERVAL_SECONDS = 2.5\n'
+    )
+    settings = load_settings(env | {"REQUESTS_PER_HOUR": "60", "PUBLIC_HOST": ""})
+    assert settings.public_host == "notices.example"  # an empty variable counts as not set
+    assert settings.requests_per_hour == 60
+    assert settings.request_interval_seconds == 2.5
+
+
+@pytest.mark.parametrize(
+    ("content", "named"),
+    [
+        ("REQUESTS_PER_HOUR = 29", "REQUESTS_PER_HOUR"),
+        ('REQUESTS_PER_HOUR = "marker"', "REQUESTS_PER_HOUR"),
+        ("[REQUESTS_PER_HOUR]\nmarker = 1", "REQUESTS_PER_HOUR"),
+        ("CALL_INTERVAL_SECONDS = false", "CALL_INTERVAL_SECONDS"),
+        ("REQUEST_PER_HOUR = 100", "REQUEST_PER_HOUR"),
+        ("requests_per_hour = 100", "requests_per_hour"),
+        ('PORTAL_PASSWORD = "marker"', "PORTAL_PASSWORD"),
+        ('ARCHIVE_DIR = "/marker"', "ARCHIVE_DIR"),
+        ("\nREQUESTS_PER_HOUR = marker", "line 2"),
+        ("PUBLIC_HOST = 'marker", "config.toml"),
+        (b"PUBLIC_HOST = 'marker\xff'", "config.toml"),
+    ],
+)
+def test_a_mistake_in_the_file_is_named_without_its_value(
+    env: dict[str, str], tmp_path: Path, content: str | bytes, named: str
+) -> None:
+    data = content if isinstance(content, bytes) else content.encode()
+    (tmp_path / "config.toml").write_bytes(data)
+    with pytest.raises(SettingsError) as caught:
+        load_settings(env)
+    assert named in str(caught.value)
+    assert "marker" not in str(caught.value)
+    assert caught.value.__context__ is None
+
+
+def test_nothing_that_belongs_into_the_environment_is_a_setting_of_the_file() -> None:
+    assert not {name for name in FILE_SETTINGS if name.startswith(("PORTAL_", "MCP_"))}
+    assert "ARCHIVE_DIR" not in FILE_SETTINGS
 
 
 def test_secrets_are_hidden_when_settings_are_printed(env: dict[str, str]) -> None:
@@ -112,9 +153,9 @@ def test_every_setting_can_be_changed(env: dict[str, str]) -> None:
         ("MAX_ARCHIVE_FILE_BYTES", "-1"),
         ("ARCHIVE_LIMIT_MB", "0"),
         ("SPOOL_LIMIT_MB", "0"),
-        ("PORTAL_USER_ID_FILE", "/does/not/exist"),
-        ("PORTAL_PASSWORD_FILE", "/does/not/exist"),
-        ("MCP_TOKEN_FILE", "/does/not/exist"),
+        ("PORTAL_USER_ID", None),
+        ("PORTAL_PASSWORD", None),
+        ("PORTAL_PASSWORD", ""),
     ],
 )
 def test_an_invalid_setting_is_named_without_its_value(
@@ -132,32 +173,26 @@ def test_an_invalid_setting_is_named_without_its_value(
     assert caught.value.__context__ is None  # the original error could carry the value
 
 
-@pytest.mark.parametrize(
-    ("name", "content"),
-    [("PORTAL_PASSWORD_FILE", "\n"), ("MCP_TOKEN_FILE", "marker-short")],
-)
-def test_an_unusable_secret_is_named_without_its_value(
-    env: dict[str, str], name: str, content: str
+@pytest.mark.parametrize("content", [None, b"\n", b"marker-short", b"marker\xff" * 9])
+def test_an_unusable_token_is_named_without_its_value(
+    env: dict[str, str], tmp_path: Path, content: bytes | None
 ) -> None:
-    Path(env[name]).write_text(content)
+    if content is None:
+        (tmp_path / "mcp_token").unlink()
+    else:
+        (tmp_path / "mcp_token").write_bytes(content)
     with pytest.raises(SettingsError) as caught:
         load_settings(env)
-    assert name in str(caught.value)
+    assert str(caught.value).count("MCP_TOKEN") == 1
     assert "marker" not in str(caught.value)
 
 
-def test_a_secret_that_is_not_text_is_named_without_its_value(env: dict[str, str]) -> None:
-    Path(env["PORTAL_PASSWORD_FILE"]).write_bytes(b"marker\xff")
-    with pytest.raises(SettingsError, match="PORTAL_PASSWORD_FILE"):
-        load_settings(env)
-
-
-def test_all_problems_are_reported_together(env: dict[str, str]) -> None:
-    env |= {"REQUESTS_PER_HOUR": "0", "MCP_TOKEN_FILE": "/does/not/exist"}
+def test_all_problems_are_reported_together(env: dict[str, str], tmp_path: Path) -> None:
+    env |= {"REQUESTS_PER_HOUR": "0"}
     del env["PORTAL_BASE_URL"]
+    (tmp_path / "mcp_token").unlink()
+    (tmp_path / "config.toml").write_text("UNKNOWN = 1")
     with pytest.raises(SettingsError) as caught:
         load_settings(env)
-    assert all(
-        name in str(caught.value)
-        for name in ("PORTAL_BASE_URL", "REQUESTS_PER_HOUR", "MCP_TOKEN_FILE")
-    )
+    names = ("PORTAL_BASE_URL", "REQUESTS_PER_HOUR", "MCP_TOKEN", "UNKNOWN")
+    assert all(name in str(caught.value) for name in names)

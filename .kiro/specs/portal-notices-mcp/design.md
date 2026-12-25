@@ -104,7 +104,7 @@ graph TB
 | Validation | `pydantic` 2.14 | Settings, tool arguments | Already a dependency of `mcp` |
 | Storage | `sqlite3` from the standard library, files | Catalog, versions, blobs | Default rollback journal; one connection |
 | Development | uv, pytest, Ruff, pyright strict | Lock file, tests, checks | Tests never contact the portal |
-| Deployment | Docker Compose | One service, one volume, three secrets | |
+| Deployment | Docker Compose | One service, two directories of the host | |
 
 ## File Structure Plan
 
@@ -114,7 +114,9 @@ src/notices_mcp/
 ├── __init__.py
 ├── __main__.py        # Commands: serve, clear-login-stop
 ├── models.py          # Domain types, error codes, StateStore protocol; no logic, no I/O
-├── config.py          # Settings from environment and secret files
+├── config.py          # Settings from the environment and the configuration directory
+├── default_config.toml # Settings file that the first start creates; every default as a comment
+├── first_start.py     # Leave root, create missing files
 ├── pages.py           # Pure HTML parsing: page kind, form tokens, list, detail, body to text
 ├── matching.py        # Pure matching of list entries to catalog records; content comparison
 ├── archive.py         # Archive: SQLite schema, versions, blobs, capacity, spool, persisted state
@@ -133,8 +135,8 @@ tools/
 └── dummy_archive.py   # Invented notices for client checks (6.4); piped into the container
 Dockerfile
 docker-compose.yml
-.env.example           # Non-secret settings, with a placeholder portal address
-.gitignore             # secrets/, .env, *.local.*, probe-output/, archive data
+.env.example           # Portal address and credentials as placeholders, published address
+.gitignore             # .env, data/, config/, *.local.*, probe-output/, archive data
 .dockerignore          # Same exclusions for the image
 pyproject.toml
 uv.lock
@@ -251,7 +253,7 @@ flowchart TD
 
 | Requirement | Summary | Components | Interfaces | Flows |
 |-------------|---------|------------|------------|-------|
-| 1.1, 10.4 | Credentials and token from files | Config, Compose | `Settings` | |
+| 1.1, 10.4 | Credentials from the environment, token from a file | Config, Compose | `Settings` | |
 | 1.2, 9.5 | No secrets or content in output and logs | App, Tools, Config | Logging rules, `SecretStr` | |
 | 1.3, 9.4 | Three tools only | Tools | Tool contracts | |
 | 1.4, 1.5, 1.6, 1.7 | Automatic login, reuse, one re-login | PortalSession | `PortalSession.request` | Session and login |
@@ -288,9 +290,10 @@ flowchart TD
 | 8.8 | Shared list check | NoticeService | Single flight | |
 | 8.9, 8.10 | Deadline and reserve | NoticeService, Pacer | `Deadline` | Fetching notices |
 | 9.1, 9.2 | Token check | App | Token middleware | |
-| 9.3, 10.2, 10.3 | Settings and refusal to start | Config | `Settings` | |
+| 10.2, 10.3 | Settings and refusal to start | Config | `Settings` | |
+| 9.3, 10.11, 10.12 | First start | FirstStart, Compose | `create_missing_files` | |
 | 9.6, 9.7 | Separate content and alerts | Tools | Response envelope | |
-| 10.1, 10.5, 10.6 | Container | Dockerfile, Compose | Deployment | |
+| 10.1, 10.5, 10.6 | Container | Dockerfile, Compose, FirstStart | Deployment, `leave_root` | |
 | 10.7 | Health check | App | `GET /healthz` | |
 | 10.10 | Public path | App, Config | `PUBLIC_PATH` | |
 | 10.8, 10.9 | Instructions, supported site | README | Deployment | |
@@ -299,7 +302,8 @@ flowchart TD
 
 | Component | Layer | Intent | Req Coverage | Key Dependencies | Contracts |
 |-----------|-------|--------|--------------|------------------|-----------|
-| Config | Foundation | Validate settings, load secrets | 1.1, 9.3, 10.2, 10.3, 10.4 | pydantic (P0) | Service |
+| Config | Foundation | Validate settings, load secrets | 1.1, 10.2, 10.3, 10.4 | pydantic (P0) | Service |
+| FirstStart | Foundation | Leave root, create missing files | 9.3, 10.5, 10.11, 10.12 | Config (P0) | Service |
 | Pages | Portal | Turn HTML into typed values | 1.10, 3.3 | Beautiful Soup (P0) | Service |
 | Matching | Domain | Decide identity and change | 6.1, 6.2, 6.3, 6.4, 6.8, 6.9 | none | Service |
 | Archive | Data | Persist everything | 2.11, 4.4, 5.1 to 5.10, 6.7 | sqlite3 (P0), volume (P0) | Service, State |
@@ -319,7 +323,9 @@ Signatures below are contracts. Domain types are frozen dataclasses in `models.p
 | Setting | Default | Rule |
 |---------|---------|------|
 | `PORTAL_BASE_URL` | required | `https` only; ends with `/uprx/` for the target portal |
-| `PORTAL_USER_ID_FILE`, `PORTAL_PASSWORD_FILE`, `MCP_TOKEN_FILE` | `/run/secrets/portal_user_id`, `portal_password`, `mcp_token` | Must exist and not be empty; token at least 32 characters |
+| `PORTAL_USER_ID`, `PORTAL_PASSWORD` | required | Not empty; taken as they are |
+| `MCP_TOKEN` | content of `mcp_token` in `CONFIG_DIR` | At least 32 characters |
+| `CONFIG_DIR` | `/config` | Directory with `config.toml` and `mcp_token` |
 | `PUBLIC_HOST` | empty | Host name accepted besides `localhost` and `127.0.0.1` |
 | `PUBLIC_PATH` | empty | Path in front of `/mcp` at the reverse proxy, such as `/notices`; starts with a slash and does not end with one |
 | `ARCHIVE_DIR` | `/data` | Must be writable |
@@ -334,8 +340,15 @@ Signatures below are contracts. Domain types are frozen dataclasses in `models.p
 | `SPOOL_LIMIT_MB` | 128 | 1 or more; temporary copies of attachments that are not archived |
 
 - `load_settings() -> Settings` raises `SettingsError` that lists setting **names** and the rule broken, never values. `__main__` prints it and exits with status 2. An archive that cannot be opened gives status 1.
-- Trailing newlines in secret files are removed. Secrets are `SecretStr`.
-- Changed secrets take effect after a container restart.
+- The address of the portal, the credentials, `ARCHIVE_DIR`, and `CONFIG_DIR` come only from the environment. All other settings (`FILE_SETTINGS`) come from `config.toml` under the same names; a variable of the environment goes before the file. An empty variable counts as not set.
+- An unknown name in `config.toml` is an error, so that a typing mistake cannot loosen a limit unnoticed. For invalid TOML only the line number is named, as the message of the parser can quote the file.
+- Trailing newlines in the token file are removed. Secrets are `SecretStr`.
+- Changed settings take effect after a restart; a changed `.env` needs `docker compose up -d`.
+
+#### FirstStart
+
+- `leave_root(directories)`: if the process runs as root, it gives directories of other owners to user 10001 with mode 0700, and continues as this user without groups or capabilities. Only the directory itself changes its owner, not its content. Every command does this, also `clear-login-stop` through `docker compose exec`, and `dummy_archive.py`.
+- `create_missing_files(directory) -> list[Path]`: writes `config.toml` with all defaults as comments and `mcp_token` with 64 random hex digits, both with mode 0600, and never touches existing files. Only `serve` calls it, before the settings are read. The log names the created files, never the token.
 
 ### Portal
 
@@ -636,10 +649,10 @@ Tests run against `fake_portal.py`, which imitates login, tokens, expiry, unread
 - **Fingerprint**: `scrypt` with a random salt. The credentials are never stored on the volume.
 
 ## Deployment
-- **Image**: multi-stage build from `uv.lock`, user `10001`, no secrets, `tools/` and `tests/` excluded.
-- **Compose**: port `${HOST_ADDRESS:-127.0.0.1}:${HOST_PORT:-8765}:8000`, `read_only`, `cap_drop: ALL`, `no-new-privileges`, `tmpfs` on `/tmp`, `restart: unless-stopped`, `stop_grace_period: 75s`, health check on `/healthz`, log rotation. The archive is a named volume by default; `ARCHIVE_PATH` replaces it with a host directory.
-- **Secret files**: Compose mounts them with the owner and mode of the host file. The README therefore uses a directory with mode 0700 that holds files with mode 0444, readable by user 10001 inside the container.
-- **README**: in Japanese (`README.md`) and English (`README.en.md`) with the same commands, which a test compares. It has the setup, creating the token, an nginx example with a proxy read timeout above `RESPONSE_TIME_SECONDS`, connector registration with the `Authorization` header, backup (stop, copy the volume, start), raising the capacity limit, clearing a login stop, and the statement that only one portal is supported and tested. It does not name the university.
+- **Image**: multi-stage build from `uv.lock`, no secrets, `tools/` and `tests/` excluded. It has no `USER`: Docker creates missing directories of the host for root, so the program starts as root, takes them over, and continues as user 10001 before it reads a setting or opens a port. The Administrator builds or loads the image; no registry has it.
+- **Compose**: port `${HOST_ADDRESS:-127.0.0.1}:${HOST_PORT:-8765}:8000`, `read_only`, `cap_drop: ALL` with `CHOWN`, `SETGID`, and `SETUID` added for `leave_root`, `no-new-privileges`, `tmpfs` on `/tmp`, `restart: unless-stopped`, `stop_grace_period: 75s`, health check on `/healthz`, log rotation. `./data` and `./config` are mounted. The file has no `build` and no project name, so that a copy in another directory is an installation of its own; `pull_policy: never` keeps Compose from fetching a foreign image of the same name.
+- **Credentials**: the Student decided to give the address and the credentials in `.env` or in the Compose file. Whoever may use Docker on the host can read them with `docker inspect`, but such a user has root rights anyway. The README asks for mode 0600.
+- **README**: in Japanese (`README.md`) and English (`README.en.md`) with the same commands, which a test compares. It has the setup, an nginx example with a proxy read timeout above `RESPONSE_TIME_SECONDS`, connector registration with the `Authorization` header, backup (stop, copy both directories, start), raising the capacity limit, clearing a login stop, and the statement that only one portal is supported and tested. It does not name the university.
 - The development user cannot use Docker, so the Administrator runs the container tests or grants access.
 
 ## Open Questions and Risks

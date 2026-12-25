@@ -26,18 +26,17 @@ TOKEN = "marker-token-" + "t" * 32
 
 
 def environment(directory: Path) -> dict[str, str]:
-    """Valid settings with secret files, and an archive in `directory`/data."""
+    """Valid settings, with the archive in `directory`/data and the token in `directory`/config."""
     (directory / "data").mkdir()
-    env = {"PORTAL_BASE_URL": BASE_URL, "ARCHIVE_DIR": str(directory / "data")}
-    for name, value in (
-        ("PORTAL_USER_ID_FILE", USER_ID),
-        ("PORTAL_PASSWORD_FILE", PASSWORD),
-        ("MCP_TOKEN_FILE", TOKEN),
-    ):
-        path = directory / name.lower()
-        path.write_text(f"{value}\n")
-        env[name] = str(path)
-    return env
+    (directory / "config").mkdir()
+    (directory / "config" / "mcp_token").write_text(f"{TOKEN}\n")
+    return {
+        "PORTAL_BASE_URL": BASE_URL,
+        "PORTAL_USER_ID": USER_ID,
+        "PORTAL_PASSWORD": PASSWORD,
+        "ARCHIVE_DIR": str(directory / "data"),
+        "CONFIG_DIR": str(directory / "config"),
+    }
 
 
 def use(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> None:
@@ -53,10 +52,10 @@ def test_invalid_settings_end_with_a_clear_message(
     command: str,
 ) -> None:
     use(monkeypatch, environment(tmp_path) | {"PORTAL_BASE_URL": "", "REQUESTS_PER_HOUR": "3"})
-    (tmp_path / "mcp_token_file").write_text("marker-short")
+    (tmp_path / "config" / "mcp_token").write_text("marker-short")
     assert main([command]) == 2
     message = capsys.readouterr().err
-    for name in ("PORTAL_BASE_URL", "REQUESTS_PER_HOUR", "MCP_TOKEN_FILE"):
+    for name in ("PORTAL_BASE_URL", "REQUESTS_PER_HOUR", "MCP_TOKEN"):
         assert name in message
     assert "marker" not in message
     assert list((tmp_path / "data").iterdir()) == []
@@ -69,6 +68,28 @@ def test_an_archive_that_cannot_be_opened_ends_with_a_clear_message(
     (tmp_path / "data" / "archive.db").write_bytes(b"this is not a database" * 100)
     assert main(["serve"]) == 1
     assert "archive" in capsys.readouterr().err
+
+
+def test_a_first_start_tells_what_it_created_but_not_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use(monkeypatch, environment(tmp_path) | {"PORTAL_PASSWORD": ""})
+    (tmp_path / "config" / "mcp_token").unlink()
+    assert main(["serve"]) == 2  # the files are there before the settings are complete
+    output = capsys.readouterr()
+    token = (tmp_path / "config" / "mcp_token").read_text().strip()
+    assert "mcp_token" in output.out
+    assert "config.toml" in output.out
+    assert "PORTAL_PASSWORD" in output.err
+    assert token not in output.out + output.err
+
+
+def test_missing_directories_end_with_a_clear_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use(monkeypatch, environment(tmp_path) | {"CONFIG_DIR": str(tmp_path / "missing")})
+    assert main(["serve"]) == 1
+    assert "configuration" in capsys.readouterr().err
 
 
 def test_clearing_the_stop_lets_a_running_server_log_in_on_its_next_call(

@@ -1,0 +1,38 @@
+# Settings of the server. Every line with a name shows its default: to change one, remove the
+# "# " in front and edit the value, then restart the server with "docker compose restart".
+# The address of the portal, the user ID, and the password do not belong here; see README.md.
+
+# --- Address of the server ---
+
+# Host name under which the reverse proxy offers the server, without https://, such as
+# "notices.example"
+# PUBLIC_HOST = ""
+# Path in front of /mcp, if the host name is shared with other services, such as "/notices"
+# PUBLIC_PATH = ""
+
+# --- Limits of access to the portal ---
+
+# Seconds between two tool calls that need the portal
+# CALL_INTERVAL_SECONDS = 10
+# Seconds between two requests to the portal
+# REQUEST_INTERVAL_SECONDS = 1
+# Most requests to the portal in an hour, 30 or more
+# REQUESTS_PER_HOUR = 200
+
+# --- Answers ---
+
+# Longest time for one tool call, 30 to 230
+# RESPONSE_TIME_SECONDS = 60
+# Most characters of portal content in one answer, 10000 or more
+# MAX_TEXT_CHARS = 100000
+# Largest attachment that is returned as binary content
+# MAX_BINARY_BYTES = 5000000
+
+# --- Archive ---
+
+# Archiving stops at this size; nothing is ever deleted
+# ARCHIVE_LIMIT_MB = 1000
+# Largest attachment that is archived; 0 means unlimited
+# MAX_ARCHIVE_FILE_BYTES = 0
+# Memory for temporary copies of attachments that are not archived
+# SPOOL_LIMIT_MB = 128

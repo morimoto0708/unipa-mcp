@@ -1,6 +1,7 @@
-"""Settings from the environment and from secret files."""
+"""Settings from the environment and from the directory of the configuration."""
 
 import os
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated
@@ -8,13 +9,10 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
-_SECRET_DIR = Path("/run/secrets")
-_SECRETS = {
-    "PORTAL_USER_ID_FILE": "portal_user_id",
-    "PORTAL_PASSWORD_FILE": "portal_password",
-    "MCP_TOKEN_FILE": "mcp_token",
-}
-_FIELD_OF_FILE = {field: name for name, field in _SECRETS.items()}
+CONFIG_FILE = "config.toml"
+TOKEN_FILE = "mcp_token"  # noqa: S105
+_ARCHIVE_DIR = Path("/data")
+_CONFIG_DIR = Path("/config")
 
 
 class SettingsError(Exception):
@@ -49,7 +47,7 @@ class Settings(BaseModel):
     mcp_token: SecretStr = Field(min_length=32)
     public_host: Annotated[str, Field(pattern=r"^[A-Za-z0-9.-]*$")] = ""
     public_path: Annotated[str, Field(pattern=r"^(/[A-Za-z0-9][A-Za-z0-9._~-]*)*$")] = ""
-    archive_dir: Path = Path("/data")
+    archive_dir: Path = _ARCHIVE_DIR
     call_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 10
     request_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 1
     requests_per_hour: Annotated[int, Field(ge=30)] = 200
@@ -72,32 +70,60 @@ class Settings(BaseModel):
             raise ValueError("must be an existing, writable directory")
         return value
 
-    @staticmethod
-    def secret_files(env: Mapping[str, str]) -> dict[str, Path]:
-        return {name: Path(env.get(name) or _SECRET_DIR / _SECRETS[name]) for name in _SECRETS}
+
+_ELSEWHERE = {"portal_base_url", "portal_user_id", "portal_password", "mcp_token", "archive_dir"}
+FILE_SETTINGS = frozenset(name.upper() for name in Settings.model_fields if name not in _ELSEWHERE)
+
+
+def directories(env: Mapping[str, str]) -> tuple[Path, Path]:
+    """Return the directories of the archive and of the configuration."""
+    return Path(env.get("ARCHIVE_DIR") or _ARCHIVE_DIR), Path(env.get("CONFIG_DIR") or _CONFIG_DIR)
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
-    """Read all settings. An empty variable counts as not set, as Compose passes unset ones so."""
-    values: dict[str, object] = {
-        field: env[field.upper()]
-        for field in Settings.model_fields
-        if field not in _FIELD_OF_FILE and env.get(field.upper())
-    }
+    """Read the settings from the file, the token from its own, and the rest from the environment.
+
+    The environment goes first. An empty variable counts as not set, as Compose passes unset ones
+    so.
+    """
     problems: list[str] = []
-    for name, path in Settings.secret_files(env).items():
+    _, directory = directories(env)
+    values = _read_file(directory / CONFIG_FILE, problems)
+    values |= {name: env[name.upper()] for name in Settings.model_fields if env.get(name.upper())}
+    if "mcp_token" not in values:
         try:
-            values[_SECRETS[name]] = path.read_text(encoding="utf-8").rstrip("\r\n")
+            token = (directory / TOKEN_FILE).read_text(encoding="utf-8")
+            values["mcp_token"] = token.rstrip("\r\n")
         except OSError, UnicodeDecodeError:
-            problems.append(f"{name}: the file cannot be read as text")
-    unreadable = {_SECRETS[problem.split(":")[0]] for problem in problems}
+            problems.append(f"MCP_TOKEN: the file {TOKEN_FILE} cannot be read as text")
     try:
         settings = Settings.model_validate(values)
     except ValidationError as error:
         for detail in error.errors(include_input=False, include_url=False, include_context=False):
             field = str(detail["loc"][0])
-            if field not in unreadable:
-                problems.append(f"{_FIELD_OF_FILE.get(field, field.upper())}: {detail['msg']}")
+            if field in values or field != "mcp_token":  # its file is already named
+                problems.append(f"{field.upper()}: {detail['msg']}")
     else:
-        return settings
+        if not problems:
+            return settings
     raise SettingsError(problems)
+
+
+def _read_file(path: Path, problems: list[str]) -> dict[str, object]:
+    try:
+        content = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except tomllib.TOMLDecodeError as error:  # its message can quote the file
+        problems.append(f"{path.name}: line {error.lineno} is not valid TOML")
+        return {}
+    except OSError, UnicodeDecodeError:
+        problems.append(f"{path.name}: the file cannot be read as text")
+        return {}
+    unknown = content.keys() - FILE_SETTINGS
+    problems += [f"{path.name}: {name} is not a setting of this file" for name in sorted(unknown)]
+    values = {name.lower(): content[name] for name in content.keys() & FILE_SETTINGS}
+    for name in [name for name, value in values.items() if isinstance(value, bool)]:
+        del values[name]  # as a number, false would be 0 and switch a limit off
+        problems.append(f"{name.upper()}: true and false are not valid here")
+    return values

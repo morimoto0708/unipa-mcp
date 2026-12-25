@@ -1,6 +1,6 @@
 """Fills an empty archive with invented notices, to check clients without the portal.
 
-    docker compose run --rm -T --entrypoint python notices-mcp - /data < tools/dummy_archive.py
+    docker compose run --rm -T --entrypoint python uniparx-mcp - /data < tools/dummy_archive.py
 
 README.md has the whole procedure. Every attachment contains a word of its own, which is new each
 time and stands nowhere else. It is only printed here, so an agent that names it has read the file.
@@ -17,6 +17,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from notices_mcp.archive import Archive, StoredBlob, VersionDraft, new_attachment_id
+from notices_mcp.first_start import leave_root
 from notices_mcp.models import (
     AttachmentStatus,
     Clock,
@@ -163,6 +164,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("directory", type=Path, help="an empty directory for the archive")
     directory: Path = parser.parse_args(arguments).directory
     try:
+        leave_root([directory])  # a container starts as root, but the archive is not for root
         if any(directory.iterdir()):
             print("the directory must be empty; nothing was changed", file=sys.stderr)
             return 1

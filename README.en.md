@@ -13,7 +13,7 @@ A self-hosted MCP server that lets an MCP client, such as Claude, read the notic
 > [!IMPORTANT]
 > The server supports one portal, which runs UNIVERSAL PASSPORT RX, and has been developed for that one only. Portals of other universities have not been tested and are not supported.
 >
-> The project is not released yet. The checks of the container and of the finished server against the real portal are still to be done.
+> The project is not released yet. The connection from Claude through HTTPS is still to be checked.
 
 Run it only on a machine that you manage yourself, because it holds your portal credentials. Follow the rules of your university for automated access, and do not raise the access limits without need.
 
@@ -21,49 +21,57 @@ Run it only on a machine that you manage yourself, because it holds your portal 
 
 You need a Linux server (ARM64 or x86-64) with Docker Compose, a domain name, and a reverse proxy that provides HTTPS.
 
-### 1. Secret files
+### 1. Image
 
-The server reads the user ID, the password, and an access token from files. Run this with bash in the directory of the project. It asks for the user ID and the password and does not show them:
+In the directory of the project:
 
 ```sh
-install -d -m 0700 secrets
-rm -f secrets/mcp_token
-openssl rand -hex 32 > secrets/mcp_token
-for name in portal_user_id portal_password; do
-  rm -f "secrets/$name"
-  IFS= read -rsp "$name: " value; echo
-  printf '%s' "$value" > "secrets/$name"
-done
-unset value
-chmod 0444 secrets/*
+docker build -t universal-passport-mcp .
 ```
 
-The directory can be entered only by you. The files in it are readable, because Docker hands them to the container with their owner and mode, and the server runs there as user 10001. Do not loosen the mode of the directory. `secrets/` is ignored by Git and is not copied into the image. To keep the files elsewhere, set `SECRETS_DIR`.
-
-### 2. Settings
+The server itself needs only this image and [docker-compose.yml](docker-compose.yml). To run it on another machine with the same kind of processor, transfer the image, and copy `docker-compose.yml` there:
 
 ```sh
-cp .env.example .env
+docker save universal-passport-mcp | ssh SERVER docker load
 ```
 
-Set `PORTAL_BASE_URL` to the address of the portal up to and with `/uprx/`, and `PUBLIC_HOST` to the host name of your server. [.env.example](.env.example) explains all other settings. Never write a secret into `.env`.
+### 2. Start
 
-The archive is kept in a volume that Docker manages. To choose a directory instead, create it for user 10001 and set `ARCHIVE_PATH`:
+Put `docker-compose.yml` into a directory of its own, such as `notices-mcp`, and create the file `.env` next to it:
 
-```sh
-sudo install -d -m 0700 -o 10001 -g 10001 /srv/notices-archive
+```ini
+PORTAL_BASE_URL='https://portal.example/uprx/'
+PORTAL_USER_ID='your user ID'
+PORTAL_PASSWORD='your password'
 ```
 
-Use this directory for nothing else: the server empties the directory `cache` in it at every start. Never run two servers with the same archive.
-
-### 3. Start
+The address of the portal goes up to and with `/uprx/`. The single quotes keep characters such as `$` and `#` as they are; write a single quote in the password as `\'`. Instead of using `.env`, you can write the values into `docker-compose.yml` in place of `${…}`; then protect that file in the same way. Put them in single quotes there too, because otherwise a user ID such as `0123456` becomes another number, and write `$` as `$$` and a single quote as `''`. Use this way if the password ends with a backslash or has one before a single quote; `.env` cannot hold such a password. Start the server:
 
 ```sh
-docker compose up -d --build
+chmod 600 .env
+docker compose up -d --wait --wait-timeout 60
 curl http://127.0.0.1:8765/healthz   # or the address in HOST_ADDRESS
 ```
 
-The answer `{"status":"ok"}` tells that the server is running. If it does not start, `docker compose logs` names the setting that is missing or invalid.
+The answer `{"status":"ok"}` tells that the server is running. If it does not start, `docker compose logs` names the setting that is missing or invalid. The first start creates everything else:
+
+| Path | Content |
+|------|---------|
+| `data/` | The archive. Use it for nothing else, and never run two servers with the same one. |
+| `config/config.toml` | All other settings with their defaults |
+| `config/mcp_token` | The access token for clients, random for every installation |
+
+Both directories belong to user 10001, as which the server runs, and only this user and root can read them. Do not loosen their mode. Everybody who may use Docker on the machine can read the password, too.
+
+### 3. Settings
+
+Edit `config/config.toml` as root. For access through HTTPS, set `PUBLIC_HOST` to the host name of your server; all other settings can stay as they are. Then restart the server:
+
+```sh
+docker compose restart
+```
+
+After a change of `.env` or `docker-compose.yml`, run `docker compose up -d` instead.
 
 ### 4. HTTPS
 
@@ -84,7 +92,7 @@ server {
 }
 ```
 
-To share a host name with other services, choose a path such as `/notices`, set `PUBLIC_PATH=/notices` in `.env`, run `docker compose up -d`, and add this to the existing `server` block:
+To share a host name with other services, choose a path such as `/notices`, set `PUBLIC_PATH = "/notices"` in `config/config.toml`, run `docker compose restart`, and add this to the existing `server` block:
 
 ```nginx
 location = /notices/mcp {
@@ -121,61 +129,59 @@ In Claude (as of December 2026; Team and Enterprise plans do this in the organiz
 
 1. Open [Connectors](https://claude.ai/customize/connectors), and choose **+ Add** and **Add custom connector**.
 2. Enter `https://notices.example/mcp` with your own host name, and with the path if you chose one. Never put the token into the address.
-3. As **Sign-in method** choose **API key**, paste the content of `secrets/mcp_token`, and under **Send as** choose **Authorization: Bearer**.
+3. As **Sign-in method** choose **API key**, paste the content of `config/mcp_token` (`sudo cat config/mcp_token` shows it), and under **Send as** choose **Authorization: Bearer**.
 4. Click **Add**, and ask Claude for the list of notices.
 
 In Claude Code:
 
 ```sh
-claude mcp add --transport http notices https://notices.example/mcp \
-  --header "Authorization: Bearer $(cat secrets/mcp_token)"
+claude mcp add --scope user --transport http notices https://notices.example/mcp \
+  --header "Authorization: Bearer $(sudo cat config/mcp_token)"
 ```
 
-Everybody who has the token can read your notices. To replace it, delete `secrets/mcp_token`, repeat the `openssl` and the `chmod` command of step 1, run `docker compose up -d --force-recreate`, and remove the connector and add it again, because Claude does not let you change the sign-in of an existing one.
+Everybody who has the token can read your notices. To replace it, delete `config/mcp_token`, run `docker compose restart`, which creates a new one, and remove the connector and add it again, because Claude does not let you change the sign-in of an existing one.
 
 ## Check with invented notices
 
-This checks the container and the connection of a client without the portal, and needs no credentials for it. A project name of its own keeps the invented notices apart from your real archive. Run all of it in one shell in the directory of the project. If you have to open a new shell, run only the two `export` lines again before you go on:
+This checks the container and the connection of a client without the portal, and needs no credentials for it. A directory of its own keeps the invented notices apart from your real archive. Build the image, and run this in the directory of the project:
 
 ```sh
-export COMPOSE_PROJECT_NAME=notices-check HOST_ADDRESS= HOST_PORT=8766 ARCHIVE_PATH=
-export PORTAL_BASE_URL=https://portal.invalid/uprx/ SECRETS_DIR="$HOME/notices-check-secrets"
-install -d -m 0700 "$SECRETS_DIR"
-rm -f "$SECRETS_DIR"/{portal_user_id,portal_password,mcp_token}
-echo nobody > "$SECRETS_DIR/portal_user_id"
-echo nothing > "$SECRETS_DIR/portal_password"
-openssl rand -hex 32 > "$SECRETS_DIR/mcp_token"
-chmod 0444 "$SECRETS_DIR"/*
-docker compose build
-docker compose run --rm -T --entrypoint python notices-mcp - /data < tools/dummy_archive.py
+mkdir notices-check
+cp docker-compose.yml notices-check/
+cd notices-check
+cat > .env <<'END'
+PORTAL_BASE_URL=https://portal.invalid/uprx/
+PORTAL_USER_ID=nobody
+PORTAL_PASSWORD=nothing
+HOST_PORT=8766
+END
+docker compose run --rm -T --entrypoint python uniparx-mcp - /data < ../tools/dummy_archive.py
 docker compose up -d
 ```
 
-The second to last command prints a word for each attachment. Keep the words to yourself: a client that can name them has read the files. Then connect it to port 8766 with the new token, for example Claude Code on the same machine:
+The second to last command prints a word for each attachment. Keep the words to yourself: a client that can name them has read the files. Then connect it to port 8766 with the token of this installation, for example Claude Code on the same machine:
 
 ```sh
 claude mcp add --transport http notices-check http://127.0.0.1:8766/mcp \
-  --header "Authorization: Bearer $(cat "$SECRETS_DIR/mcp_token")"
+  --header "Authorization: Bearer $(sudo cat config/mcp_token)"
 ```
 
 `list_notices` cannot reach a portal, so it reports `stale` and shows the invented notices. The largest attachment is over the default of `MAX_BINARY_BYTES`: it is refused as binary content, and available only as base64 in many parts.
 
-At the end, in the same shell, remove the connection, the container, and the invented notices:
+At the end, in `notices-check`, remove the connection, the container, and the invented notices:
 
 ```sh
 claude mcp remove notices-check
-docker compose down --volumes
-rm -f "$SECRETS_DIR"/{portal_user_id,portal_password,mcp_token} && rmdir "$SECRETS_DIR"
-unset COMPOSE_PROJECT_NAME HOST_ADDRESS HOST_PORT ARCHIVE_PATH PORTAL_BASE_URL SECRETS_DIR
+docker compose down
+cd ..
+sudo rm -r notices-check
 ```
-
-`--volumes` deletes the archive of the project that is named in the first line above. In a shell without these variables it would delete your real archive.
 
 ## Operation
 
 ### What the archive holds
 
-The archive contains your personal notices and attachments. It is not encrypted; use an encrypted disk. It contains no credentials. After the portal has rejected them, it holds a salted check value, by which the server notices that they were changed.
+The archive contains your personal notices and attachments. It is not encrypted; use an encrypted disk. It contains no credentials. After the portal has rejected them, it holds a salted check value, by which the server notices that they were changed. They are only in `.env`.
 
 ### Logs
 
@@ -183,34 +189,29 @@ The archive contains your personal notices and attachments. It is not encrypted;
 
 ### Backup
 
-Stop the server, so that the copy is consistent. This can take up to 75 seconds, because a running call first makes its notices unread again. For the volume that Docker manages:
+Stop the server, so that the copy is consistent. This can take up to 75 seconds, because a running call first makes its notices unread again. In the directory with `docker-compose.yml`:
 
 ```sh
 docker compose stop
-(umask 077; docker run --rm -v notices-mcp_archive:/data:ro python:3.14-slim-trixie \
-  tar -C /data -cz . > notices-backup.tar.gz)
+sudo sh -c 'umask 077; tar -czf notices-backup.tar.gz data config'
 docker compose start
 ```
 
-With `ARCHIVE_PATH`, put this path in place of `notices-mcp_archive`, here and when restoring. The backup contains your notices without encryption, so store it encrypted.
+The backup contains your notices and the token without encryption, so store it encrypted. `.env` is not in it.
 
-To restore it into an empty archive:
+To restore it, put `docker-compose.yml` and `.env` into a directory without `data` and `config`, and run there:
 
 ```sh
-docker compose down
-docker run --rm -i -v notices-mcp_archive:/data python:3.14-slim-trixie \
-  tar -C /data -xz < notices-backup.tar.gz
+sudo tar -xpzf notices-backup.tar.gz
 docker compose up -d
 ```
-
-`docker compose down -v` deletes the volume and with it the archive.
 
 ### Alert `archive_capacity`: the archive is full
 
 The server stops archiving, deletes nothing, and still returns new notices directly from the portal. The alert tells the usage and the limit.
 
-- If the limit is reached, check with `df -h` that the disk has enough space, raise `ARCHIVE_LIMIT_MB` in `.env`, and run `docker compose up -d`.
-- If the disk is full, free some space; the server notices it. To move the archive instead, stop the server, copy the archive to the new directory with `sudo cp -a`, which keeps the owner, set `ARCHIVE_PATH`, and run `docker compose up -d`.
+- If the limit is reached, check with `df -h` that the disk has enough space, raise `ARCHIVE_LIMIT_MB` in `config/config.toml`, and run `docker compose restart`.
+- If the disk is full, free some space; the server notices it. To move the archive instead, stop the server, copy `data` to the new place with `sudo cp -a`, which keeps the owner, put the new path in place of `./data` in `docker-compose.yml`, and run `docker compose up -d`.
 
 Notices that were fetched meanwhile are archived when they are requested again while they are on the portal.
 
@@ -218,16 +219,16 @@ Notices that were fetched meanwhile are archived when they are requested again w
 
 After one rejection the server does not log in any more, also after a restart, so that the account is not locked. Archived notices stay available. First check in a browser that you can log in.
 
-- If the user ID or the password was wrong or has changed, repeat the commands from `for` to `chmod` of step 1 of the setup, and run `docker compose up -d --force-recreate`. The server notices the change and logs in again.
+- If the user ID or the password was wrong or has changed, correct them in `.env`, and run `docker compose up -d`. The server notices the change and logs in again.
 - If they are right, for example because the portal had a problem, clear the stop while the server is running:
 
   ```sh
-  docker compose exec notices-mcp python -m notices_mcp clear-login-stop
+  docker compose exec uniparx-mcp python -m notices_mcp clear-login-stop
   ```
 
 ### Alert `archive_write_failed`
 
-Something could not be written. Check with `df -h` and `docker compose logs`, and with `ARCHIVE_PATH` also that the directory belongs to user 10001.
+Something could not be written. Check with `df -h` and `docker compose logs`, and with `sudo ls -ln data` that the files belong to user 10001.
 
 ### Alert `survey_reminder`
 
@@ -235,7 +236,7 @@ The portal reminds you of unanswered surveys at login. Answer them in the browse
 
 ### Update
 
-Make a backup, get the new version of the project, and run `docker compose up -d --build`. The archive stays.
+Make a backup, build or load the new image, compare your `docker-compose.yml` with the new one, and run `docker compose up -d`. The archive, the settings, and the token stay.
 
 ## Development
 

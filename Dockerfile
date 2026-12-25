@@ -11,10 +11,9 @@ RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.14-slim-trixie
 COPY --from=build /app/.venv /app/.venv
-# A new named volume takes over the owner and the mode of this directory.
-RUN install -d -m 0700 -o 10001 -g 10001 /data
+RUN install -d -m 0700 -o 10001 -g 10001 /data /config
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-USER 10001:10001
+# No USER: the program itself leaves root for user 10001, after it has taken over new directories.
 EXPOSE 8000
 ENTRYPOINT ["python", "-m", "notices_mcp"]
 # Inside the container every address is fine; docker-compose.yml decides who can connect.

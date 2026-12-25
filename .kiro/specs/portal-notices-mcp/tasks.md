@@ -251,6 +251,14 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Boundary: App, Config, Deployment, README_
   - _Requirements: 10.2, 10.6, 10.10_
 
+- [ ] 5.8 Start from the image and the Compose file alone
+  - Added at the request of the Student after the first real use: the setup had too many manual steps
+  - Take the portal address and the credentials from `.env` or the Compose file, and mount one directory for the archive and one for the configuration
+  - Create the settings file and the access token at the first start, and leave root after taking over the new directories
+  - Done when a start with empty directories creates both files and answers with the new token, a later start changes neither, and the instructions need no other manual step
+  - _Boundary: Config, FirstStart, Main command, Deployment, README_
+  - _Requirements: 9.3, 10.2, 10.3, 10.4, 10.5, 10.11, 10.12_
+
 - [ ] 6. Validation
 - [ ] 6.1 Verify the main flows through the real HTTP interface
   - Run list, read, forced fetch, update, and attachment in both forms with a 2025-11-25 and a 2026-07-28 client against the fake portal

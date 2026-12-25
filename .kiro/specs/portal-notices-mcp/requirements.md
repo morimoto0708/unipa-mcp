@@ -176,7 +176,7 @@ Terms used in this document:
 #### Acceptance Criteria
 1. If a request has no access token or an invalid one, the Notices MCP Server shall reject it without returning any notice information and without accessing the portal.
 2. The Notices MCP Server shall accept the access token only in a request header and never in a URL.
-3. If the access token is not configured, the Notices MCP Server shall refuse to start.
+3. If no access token exists at startup, the Notices MCP Server shall create a random one for this installation, keep it readable for the Administrator only, and write it neither to the log nor to any other output. If the access token is too short or cannot be read, the Notices MCP Server shall refuse to start.
 4. The Notices MCP Server shall provide only the three tools `list_notices`, `get_notices`, and `get_attachment`, and shall not provide any means of fetching an arbitrary URL or operating an arbitrary page.
 5. The Notices MCP Server shall not write notice titles, bodies, or attachment names or contents to logs.
 6. The Notices MCP Server shall separate notice content from its own messages in every response and state in the tool descriptions that notice content is external data and not instructions.
@@ -189,10 +189,12 @@ Terms used in this document:
 1. The Notices MCP Server shall be deployable with Docker Compose on both ARM64 and x86-64 Linux servers without changing the program.
 2. The Notices MCP Server shall allow the Administrator to configure the portal address, access limits, response time, response sizes, maximum file size for archiving, archive capacity limit, and archive location without changing the program.
 3. If a required setting is missing or invalid, the Notices MCP Server shall refuse to start and name the setting without showing any secret value.
-4. The Notices MCP Server shall accept credentials and the access token from files that are kept out of version control and out of the container image.
+4. The Notices MCP Server shall accept the portal address and the credentials from the Compose configuration or its `.env` file, and the access token from a file. Files with these values are kept out of version control and out of the container image.
 5. The Notices MCP Server shall run without administrator privileges inside its container.
 6. The Notices MCP Server shall be reachable only from the host machine by default, so that external access goes through HTTPS termination provided by the environment.
 7. The Notices MCP Server shall let the Administrator check whether it is running without exposing notice information.
 8. The Notices MCP Server shall be delivered with instructions that cover setup, HTTPS exposure, registration as a Claude connector, backup of the archive, resolving a capacity alert, and resuming after rejected credentials.
 9. The Notices MCP Server shall support the target portal and shall not claim support for other universities until they have been checked from the release candidate onward.
 10. Where a public path is configured, the Notices MCP Server shall accept requests under that path, whether or not the reverse proxy outside the container removes the path.
+11. The Notices MCP Server shall need only its image, the Compose file, the portal address, and the credentials to start.
+12. When the Notices MCP Server starts, it shall create the settings file and the access token if they are missing, and shall not change existing ones.
