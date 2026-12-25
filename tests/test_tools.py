@@ -2,6 +2,7 @@
 
 import json
 import logging
+from base64 import b64decode
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,13 @@ from typing import Any
 import pytest
 from fake_portal import PASSWORD, USER_ID, FakeNotice, FakePortal
 from mcp import Client
-from mcp_types import ContentBlock, TextContent
+from mcp_types import (
+    BlobResourceContents,
+    ContentBlock,
+    EmbeddedResource,
+    ImageContent,
+    TextContent,
+)
 from support import Desk, listed
 
 from notices_mcp.archive import Limits
@@ -351,6 +358,173 @@ def test_a_body_that_is_too_long_alone_is_cut(tmp_path: Path) -> None:
         assert len(json.dumps(notice, ensure_ascii=False)) > 9_900
 
     Desk(tmp_path, FakePortal([FakeNotice("a", body)])).run(scenario)
+
+
+# --- Attachments ---------------------------------------------------------------------------
+
+
+async def file_ids(desk: Desk) -> list[str]:
+    [notice] = (await call(desk, "get_notices", ids=await listed(desk))).external
+    return [file["id"] for file in notice["attachments"]]
+
+
+def test_there_are_three_tools_and_binary_is_the_default(tmp_path: Path) -> None:
+    async def scenario(desk: Desk) -> None:
+        server = create_server(desk.service, max_text_chars=10_000, max_binary_bytes=1)
+        async with Client(server) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert set(tools) == {"list_notices", "get_notices", "get_attachment"}
+        tool = tools["get_attachment"]
+        assert tool.input_schema["properties"]["format"]["default"] == "binary"
+        assert "binary is the default" in (tool.description or "")
+        assert "cannot handle binary" in (tool.description or "")
+
+    Desk(tmp_path, FakePortal()).run(scenario)
+
+
+def test_a_file_comes_as_binary_with_its_name_and_type(tmp_path: Path) -> None:
+    files = {"表 1.pdf": b"%PDF-1\0\xff", "b.png": b"\x89PNG", "c.svg": b"<svg/>"}
+    portal = FakePortal([FakeNotice("a", attachments=files)])
+
+    async def scenario(desk: Desk) -> None:
+        pdf, png, svg = await file_ids(desk)
+        reply = await call(desk, "get_attachment", id=pdf)
+        assert not reply.is_error
+        assert reply.external == {
+            "id": pdf,
+            "file_name": "表 1.pdf",
+            "media_type": "application/pdf",
+            "size": 8,
+        }
+        assert "表" not in json.dumps(reply.server, ensure_ascii=False)
+        assert reply.server["result"] == {
+            "total": 8,
+            "returned": 8,
+            "unit": "bytes",
+            "next_cursor": None,
+        }
+        [block] = reply.rest
+        assert isinstance(block, EmbeddedResource)
+        assert isinstance(block.resource, BlobResourceContents)
+        assert block.resource.uri == f"attachment://{pdf}/%E8%A1%A8%201.pdf"
+        assert block.resource.mime_type == "application/pdf"
+        assert b64decode(block.resource.blob) == b"%PDF-1\0\xff"
+
+        [image] = (await call(desk, "get_attachment", id=png)).rest
+        assert isinstance(image, ImageContent)
+        assert (image.mime_type, b64decode(image.data)) == ("image/png", b"\x89PNG")
+        [drawing] = (await call(desk, "get_attachment", id=svg)).rest
+        assert isinstance(drawing, EmbeddedResource)  # clients do not show it as an image
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+async def parts(desk: Desk, attachment_id: str) -> list[str]:
+    found: list[str] = []
+    cursor = None
+    while cursor or not found:
+        more: dict[str, Any] = {"cursor": cursor} if cursor else {}
+        reply = await call(
+            desk, "get_attachment", id=attachment_id, format="base64", text=10_001, **more
+        )
+        assert not reply.is_error
+        [block] = reply.rest
+        assert isinstance(block, TextContent)
+        assert len(block.text) <= 10_001
+        found.append(block.text)
+        cursor = reply.server["result"]["next_cursor"]
+    return found
+
+
+@pytest.mark.parametrize("size", [0, 1, 7_500, 7_501, 20_000])
+@pytest.mark.parametrize("limits", [None, FULL])
+def test_joined_base64_parts_are_the_original_file(
+    tmp_path: Path, size: int, limits: Limits | None
+) -> None:
+    content = (bytes(range(256)) * 80)[:size]
+    portal = FakePortal([FakeNotice("a", attachments={"x.bin": content})])
+
+    async def scenario(desk: Desk) -> None:
+        [file] = await file_ids(desk)
+        found = await parts(desk, file)
+        assert len(found) == max(1, -(-size // 7_500))
+        assert b64decode("".join(found), validate=True) == content
+
+    Desk(tmp_path, portal, limits=limits).run(scenario)
+
+
+def test_a_file_that_changes_between_parts_asks_for_a_restart(tmp_path: Path) -> None:
+    notice = FakeNotice("a", attachments={"x.bin": b"1" * 9000})
+
+    async def scenario(desk: Desk) -> None:
+        [file] = await file_ids(desk)
+        first = await call(desk, "get_attachment", id=file, format="base64", text=10_000)
+        cursor = first.server["result"]["next_cursor"]
+        assert cursor
+        notice.attachments["x.bin"] = b"2" * 9000
+        desk.clock.elapsed += 3600  # the temporary copy is gone
+        reply = await call(
+            desk, "get_attachment", id=file, format="base64", text=10_000, cursor=cursor
+        )
+        assert reply.is_error
+        assert reply.codes == [(file, "attachment_changed")]
+        assert "without cursor" in reply.server["failures"][0]["message"]
+        assert reply.rest == []
+
+    Desk(tmp_path, FakePortal([notice]), limits=FULL).run(scenario)
+
+
+def test_a_file_that_is_too_large_for_binary_points_to_base64(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a", attachments={"x.bin": b"12345"})])
+
+    async def scenario(desk: Desk) -> None:
+        [file] = await file_ids(desk)
+        assert not (await call(desk, "get_attachment", id=file, binary=5)).is_error
+        reply = await call(desk, "get_attachment", id=file, binary=4)
+        assert reply.is_error
+        assert reply.codes == [(file, "attachment_too_large_to_relay")]
+        message = reply.server["failures"][0]["message"]
+        assert "5 bytes" in message
+        assert "base64" in message
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"cursor": "3.HASH"},  # binary comes in one piece
+        {"format": "base64", "cursor": "1.HASH"},
+        {"format": "base64", "cursor": "9.HASH"},
+        {"format": "base64", "cursor": "x"},
+        {"format": "base64", "cursor": f"{'9' * 5000}.HASH"},
+        {"format": "hex"},
+    ],
+)
+def test_a_wrong_cursor_or_format_is_refused(tmp_path: Path, arguments: dict[str, Any]) -> None:
+    portal = FakePortal([FakeNotice("a", attachments={"x": b"123456789"})])
+
+    async def scenario(desk: Desk) -> None:
+        [file] = await file_ids(desk)
+        content = desk.archive.open_content(file)
+        assert content
+        cursor = arguments.get("cursor", "").replace("HASH", content.sha256)
+        reply = await call(
+            desk, "get_attachment", id=file, **arguments | ({"cursor": cursor} if cursor else {})
+        )
+        assert reply.is_error
+        assert reply.codes[0][1] == "invalid_arguments"
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_an_unknown_attachment_is_an_error(tmp_path: Path) -> None:
+    async def scenario(desk: Desk) -> None:
+        reply = await call(desk, "get_attachment", id="a-000000000000")
+        assert (reply.is_error, reply.codes) == (True, [("a-000000000000", "unknown_id")])
+        assert (await call(desk, "get_attachment", id="marker")).codes == [("id", "unknown_id")]
+
+    Desk(tmp_path, FakePortal()).run(scenario)
 
 
 # --- Logs ----------------------------------------------------------------------------------

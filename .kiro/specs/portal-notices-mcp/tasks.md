@@ -213,7 +213,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when tests through the MCP server show the envelope and active alerts for success, invalid arguments, unknown tools, and an unexpected error
   - _Boundary: Tools_
   - _Requirements: 1.3, 1.8, 1.12, 2.13, 3.1, 3.10, 3.11, 5.6, 9.6, 9.7_
-- [ ] 5.2 Provide the attachment tool in binary and base64 form
+- [x] 5.2 Provide the attachment tool in binary and base64 form
   - Return binary by default with name and type, and base64 text on request, in parts when it is too long
   - Detect a file that changed between parts, and point to base64 when a file is too large for a binary response
   - Done when joined parts equal the original file, a changed file asks for a restart, and exactly three tools are listed

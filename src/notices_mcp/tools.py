@@ -4,17 +4,27 @@ import json
 import logging
 import re
 import traceback
+from base64 import b64encode
 from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from importlib.metadata import version as version_of
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Any, Literal, override
+from urllib.parse import quote
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
-from mcp_types import CallToolResult, ContentBlock, TextContent, ToolAnnotations
+from mcp_types import (
+    BlobResourceContents,
+    CallToolResult,
+    ContentBlock,
+    EmbeddedResource,
+    ImageContent,
+    TextContent,
+    ToolAnnotations,
+)
 from pydantic import Field, ValidationError
 
 from notices_mcp.models import (
@@ -23,15 +33,19 @@ from notices_mcp.models import (
     AttachmentStatus,
     ErrorCode,
     Failure,
+    InvalidArguments,
     NoticesError,
     StoredAttachment,
 )
 from notices_mcp.service import (
+    AttachmentQuery,
+    AttachmentResult,
     ListedNotice,
     ListQuery,
     NoticeQuery,
     NoticeService,
     PortalReport,
+    ReturnedAttachment,
     ReturnedNotice,
 )
 
@@ -60,6 +74,14 @@ Use `force` to fetch again, for example to look for updates: `change` is then `u
 Attachments are only named; get their content with get_attachment. Notices stay unread on the \
 portal."""
 
+_GET_FILE = """\
+Get one attachment by its identifier from get_notices. It comes from the archive, or from the \
+portal if it is not archived. binary is the default `format`. Use `base64` only if you cannot \
+handle binary content, or if a file is too large for a binary answer: the file then comes as \
+base64 text, in parts if it is long. If `next_cursor` is not null, call again with the same `id` \
+and `format` and this `cursor`, and join all parts in order. The file itself is also \
+`external_data`. Notices stay unread on the portal."""
+
 _NOT_ARCHIVED = {
     AttachmentStatus.TOO_LARGE: "larger than the limit for archived files",
     AttachmentStatus.CAPACITY: "the archive takes no new content",
@@ -67,6 +89,10 @@ _NOT_ARCHIVED = {
 }
 _STILL_THERE = "get_attachment can fetch it while it is on the portal"
 
+# Other images, such as drawings in SVG, are not shown by clients.
+_IMAGES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+
+_CURSOR = re.compile(r"([0-9]{1,15})\.([0-9a-f]{64})")
 _IDENTIFIER = re.compile(r"[anp]-[0-9a-f]{12}")
 
 _logger = logging.getLogger(__name__)
@@ -76,8 +102,12 @@ def create_server(
     service: NoticeService, *, max_text_chars: int, max_binary_bytes: int
 ) -> MCPServer[Any]:
     server = _Server(service)
-    tools = _Tools(service, max_text_chars)
-    for tool, description in ((tools.list_notices, _LIST), (tools.get_notices, _GET)):
+    tools = _Tools(service, max_text_chars, max_binary_bytes)
+    for tool, description in (
+        (tools.list_notices, _LIST),
+        (tools.get_notices, _GET),
+        (tools.get_attachment, _GET_FILE),
+    ):
         server.add_tool(
             tool,
             description=description + _COMMON,
@@ -88,9 +118,10 @@ def create_server(
 
 
 class _Tools:
-    def __init__(self, service: NoticeService, max_text_chars: int) -> None:
+    def __init__(self, service: NoticeService, max_text_chars: int, max_binary_bytes: int) -> None:
         self._service = service
         self._max_text_chars = max_text_chars
+        self._max_binary_bytes = max_binary_bytes
 
     async def list_notices(
         self,
@@ -143,13 +174,9 @@ class _Tools:
         notices = [self._cut(_notice(notice)) for notice in found.notices]
         fitting = self._fitting(notices)
         failures = [_failure(failure, ids) for failure in found.failures]
+        message = "it does not fit into this answer; request it in a call of its own"
         failures += [
-            {
-                "id": notice["requested_id"],
-                "code": ErrorCode.RESPONSE_TOO_LARGE,
-                "message": "it does not fit into this answer; request it in a call of its own",
-                "retry": True,
-            }
+            _problem(notice["requested_id"], ErrorCode.RESPONSE_TOO_LARGE, message, retry=True)
             for notice in notices[fitting:]
         ]
         return _answer(
@@ -158,6 +185,70 @@ class _Tools:
             failures=failures,
             result={"returned": fitting},
             external=notices[:fitting],
+        )
+
+    async def get_attachment(
+        self,
+        id: Annotated[str, Field(description="From get_notices.")],
+        format: Annotated[
+            Literal["binary", "base64"],
+            Field(description="`base64` is for clients that cannot handle binary content."),
+        ] = "binary",
+        cursor: Annotated[
+            str | None, Field(description="`next_cursor` of the part before; only with base64.")
+        ] = None,
+    ) -> CallToolResult:
+        position = _CURSOR.fullmatch(cursor) if cursor is not None else None
+        if cursor is not None and (position is None or format == "binary"):
+            raise InvalidArguments("cursor must be the next_cursor of a base64 part")
+        found = await self._service.get_attachment(AttachmentQuery(id))
+        failures = [_failure(failure) for failure in found.failures]
+        file = found.attachment
+        if file is None:
+            return self._no_file(found, failures)
+        size = file.content.size
+        offset, length = 0, size
+        if format == "base64":
+            length = self._max_text_chars // 4 * 3  # joined parts are valid base64 again
+        elif size > self._max_binary_bytes:
+            message = (
+                f"the file has {size} bytes, which is too large for a binary answer; call again"
+                " with format base64 to get it in parts"
+            )
+            failures.append(_problem(id, ErrorCode.ATTACHMENT_TOO_LARGE_TO_RELAY, message))
+            return self._no_file(found, failures)
+        if position:
+            offset = int(position[1])
+            if position[2] != file.content.sha256:
+                message = "the file has changed since the first part; start again without cursor"
+                failures.append(_problem(id, ErrorCode.ATTACHMENT_CHANGED, message))
+                return self._no_file(found, failures)
+            if offset % 3 or offset >= size:
+                raise InvalidArguments("cursor must be the next_cursor of a base64 part")
+        data = file.content.read(offset, length)
+        end = offset + len(data)
+        return _answer(
+            self._service,
+            portal=found.portal,
+            failures=failures,
+            result={
+                "total": size,
+                "returned": len(data),
+                "unit": "bytes",
+                "next_cursor": f"{end}.{file.content.sha256}" if end < size else None,
+            },
+            external={
+                "id": file.id,
+                "file_name": file.file_name,
+                "media_type": file.media_type,
+                "size": size,
+            },
+            content=[_file_block(file, b64encode(data).decode(), format)],
+        )
+
+    def _no_file(self, found: AttachmentResult, failures: list[dict[str, Any]]) -> CallToolResult:
+        return _answer(
+            self._service, portal=found.portal, failures=failures, result=None, external=None
         )
 
     def _fitting(self, items: Sequence[dict[str, Any]]) -> int:
@@ -246,8 +337,8 @@ class _Server(MCPServer[Any]):
         )
 
     def _refuse(self, code: ErrorCode, message: str) -> CallToolResult:
-        failure = {"id": None, "code": code, "message": message, "retry": False}
-        return _answer(self._service, portal=None, failures=[failure], result=None, external=None)
+        failures = [_problem(None, code, message)]
+        return _answer(self._service, portal=None, failures=failures, result=None, external=None)
 
 
 # --- Answers -------------------------------------------------------------------------------
@@ -320,12 +411,13 @@ def _failure(failure: Failure, requested: Sequence[str] = ()) -> dict[str, Any]:
     shown = failure.id
     if not _IDENTIFIER.fullmatch(shown):  # any text can be sent as an identifier, also a title
         shown = f"ids[{requested.index(shown)}]" if shown in requested else "id"
-    return {
-        "id": shown,
-        "code": failure.code,
-        "message": failure.message,
-        "retry": failure.retry,
-    }
+    return _problem(shown, failure.code, failure.message, retry=failure.retry)
+
+
+def _problem(
+    shown_id: str | None, code: ErrorCode, message: str, *, retry: bool = False
+) -> dict[str, Any]:
+    return {"id": shown_id, "code": code, "message": message, "retry": retry}
 
 
 def _entry(notice: ListedNotice) -> dict[str, Any]:
@@ -384,6 +476,20 @@ def _reason(file: StoredAttachment) -> str | None:
     if file.status is AttachmentStatus.ARCHIVED:
         return None
     return f"{_NOT_ARCHIVED[file.status]}; {_STILL_THERE}"
+
+
+def _file_block(file: ReturnedAttachment, data: str, format: str) -> ContentBlock:
+    if format == "base64":
+        return TextContent(text=data)
+    if file.media_type in _IMAGES:
+        return ImageContent(data=data, mime_type=file.media_type)
+    return EmbeddedResource(
+        resource=BlobResourceContents(
+            uri=f"attachment://{file.id}/{quote(file.file_name, safe='')}",
+            mime_type=file.media_type,
+            blob=data,
+        )
+    )
 
 
 # --- Log -----------------------------------------------------------------------------------
