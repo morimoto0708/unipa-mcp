@@ -28,7 +28,7 @@ from notices_mcp.models import (
     SessionFailed,
 )
 from notices_mcp.pacer import Pacer
-from notices_mcp.pages import PageKind, classify
+from notices_mcp.pages import ALL_TAB, ListTab, PageKind, classify, list_tabs, show_all
 from notices_mcp.session import TOP_PAGE, DownloadRequest, PortalPage, PortalSession
 
 NOTICES = PortalPage(menu_label="掲示板")
@@ -291,6 +291,41 @@ def test_a_page_that_differs_from_the_known_reminder_is_left_alone() -> None:
     bench.portal.survey_reminders = 1
     bench.portal.reminder_extra = '<input type="radio" name="funcForm:answer">'
     run(bench, scenario)
+
+
+def test_an_update_returns_the_page_with_its_changes_and_keeps_the_tokens_current() -> None:
+    async def scenario(bench: Bench) -> None:
+        call = bench.call()
+        html = await bench.session.open_page(NOTICES, call)
+        fields = show_all(html)
+        assert fields is not None
+        html = await bench.session.update(html, fields, call)
+        assert list_tabs(html)[ALL_TAB] == ListTab(shown=20, total=20)
+        assert all(notice.unread for notice in bench.portal.notices)
+        assert "marker-body" in await bench.session.submit(
+            "funcForm", {"funcForm:open:0": ""}, call
+        )
+        assert bench.portal.login_attempts == 1
+
+    run(Bench(FakePortal([FakeNotice(f"n{number}") for number in range(20)])), scenario)
+
+
+def test_an_update_that_leads_to_the_login_page_is_an_expiry() -> None:
+    async def scenario(bench: Bench) -> None:
+        call = bench.call()
+        html = await bench.session.open_page(NOTICES, call)
+        bench.portal.partial_redirect = "/uprx/up/login.xhtml"
+        with pytest.raises(SessionExpired):
+            await bench.session.update(html, show_all(html) or {}, call)
+        html = await bench.session.open_page(NOTICES, call)
+        bench.portal.partial_redirect = "https://elsewhere.example/"
+        with pytest.raises(PortalUnavailable):
+            await bench.session.update(html, show_all(html) or {}, call)
+        bench.portal.expire_session()
+        with pytest.raises(SessionFailed):
+            await bench.session.update(html, show_all(html) or {}, call)
+
+    run(Bench(FakePortal([FakeNotice(f"n{number}") for number in range(20)])), scenario)
 
 
 def test_limits_and_deadlines_stop_a_call_before_it_sends() -> None:

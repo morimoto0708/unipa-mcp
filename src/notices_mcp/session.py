@@ -31,10 +31,13 @@ from notices_mcp.pages import (
     USER_ID_FIELD,
     FormState,
     PageKind,
+    apply_partial,
     classify,
     form_state,
+    is_partial,
     login_form,
     menu_id,
+    partial_redirect,
     reminder_confirmation,
     requested_transition,
 )
@@ -42,6 +45,11 @@ from notices_mcp.pages import (
 _MAX_REDIRECTS = 5
 _MAX_REMINDERS = 3
 _PAGE_TYPES = ("text/html", "text/xml", "application/xhtml+xml")
+_PARTIAL_HEADERS = {
+    "Accept": "application/xml, text/xml, */*; q=0.01",
+    "Faces-Request": "partial/ajax",
+    "X-Requested-With": "XMLHttpRequest",
+}
 _REQUEST_TIMEOUT = 30.0
 _LOGIN_PAUSE = 300.0
 _LOGIN_STOP_KEY = "login_stop"
@@ -141,6 +149,24 @@ class PortalSession:
         self._check_page(html, call)
         self._page = form_state(html)
         return html
+
+    async def update(self, html: str, fields: Mapping[str, str], call: CallContext) -> str:
+        """Send what a script of the open page sends, and return the page with the changes.
+
+        Some buttons have an effect only in this form. `html` is the open page.
+        """
+        page = self._open_page_or_expired()
+        sent = {**page.fields, **fields, "javax.faces.partial.ajax": "true"}
+        answer = await self._fetch("POST", page.action, sent, call, _PARTIAL_HEADERS)
+        if is_partial(answer):
+            target = partial_redirect(answer)
+            if target is None:
+                answer = apply_partial(html, answer)
+            else:
+                answer = await self._fetch("GET", target, None, call)
+        self._check_page(answer, call)
+        self._page = form_state(answer)
+        return answer
 
     @asynccontextmanager
     async def download(
@@ -276,15 +302,25 @@ class PortalSession:
     # --- HTTP ------------------------------------------------------------------------------
 
     async def _fetch(
-        self, method: str, address: str, fields: Mapping[str, str] | None, call: CallContext
+        self,
+        method: str,
+        address: str,
+        fields: Mapping[str, str] | None,
+        call: CallContext,
+        headers: Mapping[str, str] | None = None,
     ) -> str:
-        async with self._request(method, address, fields, call) as response:
+        async with self._request(method, address, fields, call, headers) as response:
             await response.aread()
             return response.text
 
     @asynccontextmanager
     async def _request(
-        self, method: str, address: str, fields: Mapping[str, str] | None, call: CallContext
+        self,
+        method: str,
+        address: str,
+        fields: Mapping[str, str] | None,
+        call: CallContext,
+        headers: Mapping[str, str] | None = None,
     ) -> AsyncGenerator[httpx2.Response]:
         """Send a request, follow redirects within the portal, and hide details of failures.
 
@@ -296,7 +332,9 @@ class PortalSession:
                 await self._pacer.request_slot(call.deadline)
                 self._requests_sent += 1
                 async with asyncio.timeout(call.deadline.remaining(self._clock)):
-                    async with self._client.stream(method, url, data=fields) as response:
+                    async with self._client.stream(
+                        method, url, data=fields, headers=headers
+                    ) as response:
                         if not response.has_redirect_location:
                             if response.is_error:
                                 raise PortalUnavailable("the portal answered with an error status")
@@ -305,7 +343,7 @@ class PortalSession:
                         if method != "GET" and response.status_code in (307, 308):
                             raise PortalUnavailable("the portal asked to send a form elsewhere")
                         url = self._portal_url(url, response.headers["location"])
-                        method, fields = "GET", None
+                        method, fields, headers = "GET", None, None
             raise PortalUnavailable("the portal redirects endlessly")
         except TimeoutError:
             self._page = None

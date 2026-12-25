@@ -76,6 +76,13 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 2.10_
   - _Boundary: Pages, PortalSession, Probe_
   - _Requirements: 2.2, 7.1, 7.5_
+- [x] 2.12 Send partial requests as the portal's own script does
+  - Put the changed parts and the new tokens into the open page, and follow a redirect or an expired session
+  - Let the probe try the button alone first, and then the tab followed by the button, and report the steps
+  - Done when the fake portal, which ignores the button in an ordinary post, shows all entries in both cases without changing a read state
+  - _Depends: 2.11_
+  - _Boundary: Pages, PortalSession, Probe_
+  - _Requirements: 2.2, 7.1_
 - [ ] 2.7 Record the list results from the real portal
   - The Student runs the probe and shares only the redacted report; the agent never sees the raw pages
   - Decide gates G4 to G7 and the list part of G1: permanent identifier, posting date, tabs, pages, and the displayed total
@@ -277,5 +284,6 @@ The name and address of the university stay in git-ignored files. They must not 
 - The probe keeps the hourly limit and a login stop in `probe-output/state.json`, apart from the server's archive. Do not read `probe-output/` except the report that the Student shares, unless the Student allows it for that run.
 - The portal may answer an action with the same page and a script call `autoTransition();`; the next page then needs one more request, see `requested_transition`.
 - Requests that send `funcForm` from the notice list must carry `browser_fields`; a checkbox that is left out means switched off and could mark notices as read.
+- Some buttons do nothing in an ordinary form post; use `PortalSession.update` for them.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

@@ -70,7 +70,14 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - Unread is shown twice: the link has the class `fontBold`, and the second checkbox is checked. Both agree in all entries and with the tabs 既読 and 未読. The first checkbox is checked when **no** flag is set. An important entry lacks `hiddenStyle` on `i.iconColorAttention`.
   - No two of the visible entries share title and date. The entries that were not visible are unknown.
 - **Implications**: All requests that send `funcForm` from the list must carry all of its fields (`pages.browser_fields`), because a missing checkbox means switched off in a form and could mark notices as read. This follows from how forms work; it was not tried on the portal. `get-unipa` leaves the checkboxes out.
-- **Observed by the Student in a browser**: すべて表示する alone does not mark notices as read. The same request from the probe is still to be confirmed.
+- **Observed by the Student in a browser**: すべて表示する alone does not mark notices as read.
+
+### Fourth run on the real portal
+- **Context**: Same day. The probe sent すべて表示する as an ordinary form post with all fields. The Student allowed the raw output of this run to be read.
+- **Findings**:
+  - The totals of 既読 and 未読 did not change (27 and 62), so sending the whole form did not mark anything as read.
+  - The portal redrew the page and switched to the tab 全表示, without a message, but still showed 15 of 89 entries.
+- **Implications**: The button seems to need the partial request that a browser sends; why the ordinary post has no effect is not known. The session gets `update`, which sends such a request and puts the changed parts into the open page. The probe tries the button first, and then the tab followed by the button. The next run shows which of them works.
 
 ### Gate results
 | Gate | Result | Decision |
@@ -79,7 +86,7 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
 | G4 | No permanent ID | Go to G5 |
 | G5 | Posting date is shown | List key is title and date; ambiguity over all entries is checked in the next run |
 | G6 | One tab holds all notices | Read 全表示 only |
-| G7 | 15 entries at first, total shown | Send すべて表示する and compare with the total; the next run confirms it |
+| G7 | 15 entries at first, total shown | Send すべて表示する as a partial request and compare with the total; the next run confirms it |
 
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.

@@ -384,12 +384,13 @@ class PortalSession:
     survey_reminder_seen: bool  # at the latest login
     async def open_page(self, page: PortalPage, call: CallContext) -> str: ...
     async def submit(self, form: str, fields: Mapping[str, str], call: CallContext) -> str: ...
+    async def update(self, html: str, fields: Mapping[str, str], call: CallContext) -> str: ...
     def download(self, request: DownloadRequest, call: CallContext
                  ) -> AbstractAsyncContextManager[DownloadStream]: ...
 ```
 - `CallContext` carries the deadline and whether this call has already logged in again.
 - `open_page` may log in again and repeat itself. `submit` and `download` depend on the page currently open, so on expiry they raise `SessionExpired`, and `NoticeService` restarts from a fresh list, once per call.
-- Tokens and `ViewState` are taken from each response and sent with the next request. Requests ask for full pages, not partial ones, unless G1 shows that a partial response is required.
+- Tokens and `ViewState` are taken from each response and sent with the next request. Requests ask for full pages, not partial ones, except where the real portal needs a partial request, such as すべて表示する. `update` sends one and returns the open page with the changed parts and new tokens put in, so that the parsers always work on whole pages.
 - Redirects are followed manually and only within the origin of `PORTAL_BASE_URL`; credentials are sent only to that origin. TLS verification is always on.
 - Raises `PortalUnavailable`, `CredentialsRejected`, `LoginStopped`, `SessionExpired`, `HourlyLimitReached`, `DeadlineReached`.
 
@@ -407,7 +408,7 @@ class NoticeBoard:
                  ) -> AbstractAsyncContextManager[DownloadStream]: ...
     async def restore_unread(self, entry: ListEntry, call: CallContext) -> None: ...
 ```
-- `PortalList.complete` is true only if every tab and page was read and the entry count equals the displayed total, when there is one. `fetch_list` opens the list, sends すべて表示する of the tab 全表示 if it is there, and compares with 全N件.
+- `PortalList.complete` is true only if every tab and page was read and the entry count equals the displayed total, when there is one. `fetch_list` opens the list, sends すべて表示する of the tab 全表示 with `update` if it is there, and compares with 全N件.
 - Every request that sends `funcForm` from the list carries `pages.browser_fields`. The checkboxes of the list hold the read state of each notice, and in a form a missing one means switched off.
 - Allowed portal writes are login and `restore_unread`. `NoticeBoard` has no other state-changing operation, and `restore_unread` is refused for a notice that was read before the call.
 

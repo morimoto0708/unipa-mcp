@@ -53,6 +53,7 @@ class _Session:
     reminders: int = 0
     confirmed: bool = False
     all_shown: bool = False
+    all_tab_opened: bool = False
 
 
 class FakePortal:
@@ -60,6 +61,8 @@ class FakePortal:
         self.notices = notices or []
         self.password = PASSWORD
         self.maintenance = False
+        self.tab_change_required = False
+        self.partial_redirect = ""
         self.page_type = "text/html"  # the real portal sometimes labels a page text/xml
         self.sessions_never_work = False
         self.unknown_page_after_login = False
@@ -107,7 +110,8 @@ class FakePortal:
             return self._login_page()
         if request.method != "POST" or request.url.path != session.path:
             return self._login_page()
-        return self._act(session, fields)
+        partial = request.headers.get("faces-request") == "partial/ajax"
+        return self._act(session, fields, partial)
 
     def _log_in(self, fields: Mapping[str, str]) -> httpx2.Response:
         self.login_attempts += 1
@@ -124,7 +128,7 @@ class FakePortal:
         response.headers["set-cookie"] = f"JSESSIONID={name}; Path=/uprx; Secure; HttpOnly"
         return response
 
-    def _act(self, session: _Session, fields: Mapping[str, str]) -> httpx2.Response:
+    def _act(self, session: _Session, fields: Mapping[str, str], partial: bool) -> httpx2.Response:
         if session.path == _REMINDER_PATH:
             if session.confirmed and {"headerForm", TRANSITION} <= fields.keys():
                 session.reminders -= 1
@@ -136,14 +140,19 @@ class FakePortal:
             return self._top_page(session)
         if fields.get("menuForm:mainMenu_menuid") == _NOTICES_MENU_ID:
             session.path = _NOTICES_PATH
-            session.all_shown = False
+            session.all_shown = session.all_tab_opened = False
             return self._portal_page(session, self._notice_list(session))
         if SHOW_ALL in fields:
             for number, notice in enumerate(self.notices[:_FIRST_ROWS]):
                 # A missing checkbox counts as switched off, as in any form.
                 notice.unread = f"funcForm:unread:{number}_input" in fields
-            session.all_shown = True
-            return self._portal_page(session, self._notice_list(session))
+            if not partial:  # recorded: the portal redraws the page, but shows no more entries
+                return self._portal_page(session, self._notice_list(session))
+            session.all_shown = session.all_tab_opened or not self.tab_change_required
+            return self._partial(session)
+        if partial and fields.get("javax.faces.behavior.event") == "tabChange":
+            session.all_tab_opened = fields.get("funcForm:tabArea_tabindex") == "1"
+            return self._partial(session)
         if "headerForm:logo" in fields:
             return self._top_page(session)
         for name in fields:
@@ -182,6 +191,20 @@ class FakePortal:
         session.path = _TOP_PATH
         return self._portal_page(session, "<div id='portalCont'>marker-top</div>")
 
+    def _partial(self, session: _Session) -> httpx2.Response:
+        """Answer a script: only the parts that changed, in the format of JavaServer Faces."""
+        if self.partial_redirect:
+            changes = f'<redirect url="{self.partial_redirect}"></redirect>'
+        else:
+            session.token = self._next()
+            form = f"""<form id="funcForm" method="post" action="{session.path}">
+<input type="hidden" name="rx-token" value="{session.token}">{self._notice_list(session)}</form>"""
+            changes = f"""<changes><update id="funcForm"><![CDATA[{form}]]></update>
+<update id="j_id1:javax.faces.ViewState:0"><![CDATA[view-{session.token}]]></update></changes>"""
+        text = f"""<?xml version='1.0' encoding='UTF-8'?>
+<partial-response>{changes}</partial-response>"""
+        return httpx2.Response(200, text=text, headers={"content-type": "text/xml"})
+
     def _portal_page(
         self, session: _Session, content: str, *, menu: bool = True
     ) -> httpx2.Response:
@@ -217,7 +240,7 @@ class FakePortal:
 <div class="ui-tabs" id="funcForm:tabArea"><ul>
 <li><a>グループ</a></li><li><a>全表示</a></li><li><a>未読</a></li><li><a>申込</a></li></ul>
 <div class="ui-tabs-panels"><div role="tabpanel"></div>
-<div role="tabpanel">{everything}</div>
+<div role="tabpanel" id="funcForm:tabArea:1:j_idt227">{everything}</div>
 <div role="tabpanel"><div class="keijiKensu">全{unread}件</div></div>
 <div role="tabpanel"></div></div>
 <input type="hidden" name="funcForm:tabArea_activeIndex" value="0"></div>"""

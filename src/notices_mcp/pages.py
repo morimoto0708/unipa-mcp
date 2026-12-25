@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
+from html import unescape
 
 from bs4 import BeautifulSoup, Tag
 
@@ -31,6 +32,10 @@ _TRANSITION_SOURCE = re.compile(
     r'\bautoTransition\s*=\s*function\s*\(\)\s*\{\s*PrimeFaces\.ab\(\{s:"(headerForm:[\w:-]+)"'
 )
 _TOTAL = re.compile(r"全\s*(\d+)\s*件")
+_XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
+_UPDATE = re.compile(r'<update id="([^"]+)"><!\[CDATA\[(.*?)\]\]></update>', re.DOTALL)
+_EVAL = re.compile(r"<eval><!\[CDATA\[(.*?)\]\]></eval>", re.DOTALL)
+_REDIRECT = re.compile(r'<redirect url="([^"]+)"')
 _MENU_ID = re.compile(r"'menuForm:mainMenu_menuid'\s*:\s*'([^']+)'")
 
 
@@ -176,8 +181,73 @@ def show_all(html: str) -> dict[str, str] | None:
                 **browser_fields(html, "funcForm"),
                 "funcForm:tabArea_activeIndex": str(list(panels).index(ALL_TAB)),
                 **_trigger(_attribute(button, "name"), execute="@all"),
+                "javax.faces.partial.render": "funcForm",
             }
     return None
+
+
+def open_all_tab(html: str) -> dict[str, str]:
+    """The fields that a browser sends when the tab of all notices is opened."""
+    panels = _tab_panels(html)
+    if ALL_TAB not in panels:
+        raise PageStructureError("tab of all notices")
+    index = str(list(panels).index(ALL_TAB))
+    return {
+        **browser_fields(html, "funcForm"),
+        "funcForm:tabArea_activeIndex": index,
+        "javax.faces.source": "funcForm:tabArea",
+        "javax.faces.partial.execute": "funcForm:tabArea",
+        "javax.faces.partial.render": "funcForm:tabArea",
+        "javax.faces.behavior.event": "tabChange",
+        "javax.faces.partial.event": "tabChange",
+        "funcForm:tabArea_newTab": _attribute(panels[ALL_TAB], "id"),
+        "funcForm:tabArea_tabindex": index,
+    }
+
+
+def is_partial(answer: str) -> bool:
+    return "<partial-response" in answer[:500]
+
+
+def partial_redirect(answer: str) -> str | None:
+    """Where a partial answer sends the browser, if it does."""
+    found = _REDIRECT.search(answer)
+    return unescape(found[1]) if found else None
+
+
+def partial_updates(answer: str) -> list[tuple[str, str]]:
+    """The parts of a page that a partial answer replaces, by element ID."""
+    return _UPDATE.findall(answer)
+
+
+def apply_partial(html: str, answer: str) -> str:
+    """Put the changes of a partial answer into the page, as the portal's script does."""
+    updates = partial_updates(answer)
+    if not updates:
+        raise PageStructureError("partial answer")
+    page = parse(html)  # not the cached copy, because it is changed here
+    tokens: dict[str, str] = {}
+    for target, content in updates:
+        if "javax.faces.ViewState" in target:
+            tokens["javax.faces.ViewState"] = content
+            continue
+        part = parse(content)
+        for name in _TOKEN_FIELDS:
+            if field := part.select_one(f'input[name="{name}"]'):
+                tokens[name] = _attribute(field, "value")
+        if target == "javax.faces.ViewRoot":
+            page = part
+        elif (old := page.find(id=target)) and part.body:
+            old.replace_with(*list(part.body.contents))
+    for name, value in tokens.items():
+        for field in page.select(f'input[name="{name}"]'):
+            field["value"] = value
+    if page.body:
+        for code in _EVAL.findall(answer):
+            script = page.new_tag("script")
+            script.string = code
+            page.body.append(script)
+    return str(page)
 
 
 def _tab_panels(html: str) -> dict[str, Tag]:
@@ -218,9 +288,14 @@ def _trigger(source: str, *, execute: str) -> dict[str, str]:
     }
 
 
+def parse(html: str) -> BeautifulSoup:
+    """Parse by the rules of browsers. The portal's pages start with an XML declaration."""
+    return BeautifulSoup(_XML_DECLARATION.sub("", html, count=1), "html5lib")
+
+
 @lru_cache(maxsize=2)  # one page is usually read by several functions in a row
 def _parse(html: str) -> BeautifulSoup:
-    return BeautifulSoup(html, "html5lib")
+    return parse(html)
 
 
 def _require(parent: Tag, selector: str) -> Tag:

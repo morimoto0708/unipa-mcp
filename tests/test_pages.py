@@ -11,12 +11,15 @@ from notices_mcp.models import PageStructureError
 from notices_mcp.pages import (
     ListTab,
     PageKind,
+    apply_partial,
     browser_fields,
     classify,
     form_state,
     list_tabs,
     login_form,
     menu_id,
+    open_all_tab,
+    partial_redirect,
     reminder_confirmation,
     requested_transition,
     show_all,
@@ -63,6 +66,11 @@ SERVER_ERROR = "<html><body><h1>500 Internal Server Error</h1><p>secret-text</p>
 )
 def test_page_kinds(html: str, kind: PageKind, after_login: bool) -> None:
     assert classify(html, after_login=after_login) is kind
+
+
+def test_a_page_with_an_xml_declaration_is_read_without_a_warning() -> None:
+    page = '<?xml version="1.0" encoding="UTF-8" ?>\n<!DOCTYPE html>' + PORTAL
+    assert classify(page, after_login=False) is PageKind.PORTAL
 
 
 def test_an_error_message_means_rejection_only_after_submitting() -> None:
@@ -197,7 +205,7 @@ def _list(button: str = "", rows: int = 1) -> str:
     row = '<div class="alignRight"><input type="checkbox" name="u" checked></div>'
     return f"""<form id="funcForm"><div id="funcForm:tabArea"><ul><li><a>グループ</a></li>
 <li><a>全表示</a></li><li><a>申込</a></li></ul><div class="ui-tabs-panels"><div></div>
-<div><div class="ui-scrollpanel">{row * rows}</div>
+<div id="funcForm:tabArea:1:j_idt227"><div class="ui-scrollpanel">{row * rows}</div>
 <div class="keijiKensu">全12件{button}</div></div>
 <div></div></div></div>
 <input type="hidden" name="funcForm:tabArea_activeIndex" value="0"></form>"""
@@ -218,9 +226,67 @@ def test_showing_all_notices_sends_the_whole_form_and_the_button() -> None:
         "funcForm:tabArea_activeIndex": "1",
         "javax.faces.source": SHOW_ALL,
         "javax.faces.partial.execute": "@all",
+        "javax.faces.partial.render": "funcForm",
         SHOW_ALL: SHOW_ALL,
     }
     assert show_all(_list()) is None
+
+
+def test_opening_the_tab_of_all_notices_sends_what_the_tab_does() -> None:
+    assert open_all_tab(_list()) == {
+        "u": "on",
+        "funcForm:tabArea_activeIndex": "1",
+        "javax.faces.source": "funcForm:tabArea",
+        "javax.faces.partial.execute": "funcForm:tabArea",
+        "javax.faces.partial.render": "funcForm:tabArea",
+        "javax.faces.behavior.event": "tabChange",
+        "javax.faces.partial.event": "tabChange",
+        "funcForm:tabArea_newTab": "funcForm:tabArea:1:j_idt227",
+        "funcForm:tabArea_tabindex": "1",
+    }
+
+
+def _partial(content: str) -> str:
+    return f"<?xml version='1.0'?><partial-response>{content}</partial-response>"
+
+
+def test_a_partial_answer_replaces_its_parts_and_all_tokens() -> None:
+    page = PORTAL.replace(
+        "</body>",
+        """<div id="a:b"><p>old</p></div><div id="c">kept</div>
+<form id="funcForm"><input name="rx-token" value="t1"></form></body>""",
+    )
+    merged = apply_partial(
+        page,
+        _partial("""<changes><update id="a:b"><![CDATA[<div id="a:b"><p>new</p>
+<input name="rx-token" value="t2"></div>]]></update><update id="gone"><![CDATA[<p>x</p>]]></update>
+<update id="j_id1:javax.faces.ViewState:0"><![CDATA[v2]]></update>
+<eval><![CDATA[autoTransition();]]></eval></changes>"""),
+    )
+    assert "new" in merged
+    assert "old" not in merged
+    assert "kept" in merged
+    fields = form_state(merged).fields
+    assert (fields["rx-token"], fields["rx-loginKey"], fields["javax.faces.ViewState"]) == (
+        "t2",
+        "k1",
+        "v2",
+    )
+    assert '"t1"' not in merged
+    assert "autoTransition();" in merged
+    assert form_state(PORTAL).fields["rx-token"] == "t1"  # the earlier page is not changed
+
+
+def test_a_partial_answer_may_replace_the_whole_page_or_point_elsewhere() -> None:
+    whole = _partial(
+        f'<changes><update id="javax.faces.ViewRoot"><![CDATA[{PORTAL}]]></update></changes>'
+    )
+    assert menu_id(apply_partial("<p>old</p>", whole), "掲示板") == "2_0_1"
+    assert partial_redirect(whole) is None
+    moved = _partial('<redirect url="/uprx/a.xhtml?x=1&amp;y=2"></redirect>')
+    assert partial_redirect(moved) == "/uprx/a.xhtml?x=1&y=2"
+    with pytest.raises(PageStructureError):
+        apply_partial(PORTAL, _partial("<error><error-name>secret</error-name></error>"))
 
 
 def test_a_page_without_the_notice_tabs_is_an_unexpected_structure() -> None:

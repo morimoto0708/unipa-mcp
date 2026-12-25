@@ -26,14 +26,24 @@ from itertools import groupby
 from pathlib import Path
 
 import httpx2
-from bs4 import BeautifulSoup, Tag
+from bs4 import Tag
 from bs4.element import NavigableString, PreformattedString
 from pydantic import SecretStr
 
 from notices_mcp.config import check_portal_url
 from notices_mcp.models import CallContext, Clock, Deadline, NoticesError
 from notices_mcp.pacer import Pacer, SystemClock
-from notices_mcp.pages import ALL_TAB, ListTab, classify, list_tabs, requested_transition, show_all
+from notices_mcp.pages import (
+    ALL_TAB,
+    ListTab,
+    classify,
+    is_partial,
+    list_tabs,
+    open_all_tab,
+    parse,
+    partial_updates,
+    show_all,
+)
 from notices_mcp.session import PortalPage, PortalSession
 
 OUTPUT = Path(__file__).resolve().parent.parent / "probe-output"
@@ -100,7 +110,7 @@ def shape(text: str) -> str:
 
 def describe_page(html: str) -> list[str]:
     """List the elements of a page, indented by depth, without any of its texts and values."""
-    return list(_describe(BeautifulSoup(html, "html5lib"), 0))
+    return list(_describe(parse(html), 0))
 
 
 def check_report(report: str, secrets: Iterable[str]) -> None:
@@ -329,13 +339,10 @@ async def _open_list(
     summary: list[str] = []
     try:
         async with session, pacer.lane(call.deadline):
-            first = last = await session.open_page(NOTICE_PAGE, call)
-            if fields := show_all(first):
-                last = await session.submit("funcForm", fields, call)
-                if transition := requested_transition(last):
-                    last = await session.submit("headerForm", transition, call)
+            first = await session.open_page(NOTICE_PAGE, call)
+            last, steps = await _show_all(session, first, call)
             before, after = list_tabs(first), list_tabs(last)
-            summary = list(_summary(before, after, last))
+            summary = [f"steps: {', '.join(steps) or 'none'}", *_summary(before, after, last)]
     except NoticesError as error:
         return f"{error.code}: {error}", summary
     everything = after.get(ALL_TAB, ListTab(0, None))
@@ -346,6 +353,26 @@ async def _open_list(
     if everything.total is not None and everything.shown != everything.total:
         return "the list does not show all notices", summary
     return None, summary
+
+
+async def _show_all(session: PortalSession, html: str, call: CallContext) -> tuple[str, list[str]]:
+    """Press the button. If that is not enough, open the tab first, as a person does."""
+    steps: list[str] = []
+    for tab_first in (False, True):
+        if (fields := show_all(html)) is None or _complete(html):
+            break
+        if tab_first:
+            html = await session.update(html, open_all_tab(html), call)
+            steps.append("tab")
+            fields = show_all(html) or fields
+        html = await session.update(html, fields, call)
+        steps.append("button")
+    return html, steps
+
+
+def _complete(html: str) -> bool:
+    tab = list_tabs(html).get(ALL_TAB)
+    return tab is not None and tab.shown == tab.total
 
 
 def _summary(before: dict[str, ListTab], after: dict[str, ListTab], html: str) -> Iterator[str]:
@@ -360,7 +387,7 @@ def _summary(before: dict[str, ListTab], after: dict[str, ListTab], html: str) -
             yield f"{name}: {first.total or 0} in total, then {last.total or 0}"
     entries = Counter(
         (link.get_text(strip=True), str(link.next_sibling).strip())
-        for link in BeautifulSoup(html, "html5lib").select(
+        for link in parse(html).select(
             "div.ui-tabs-panels > div:nth-of-type(2) div.ui-scrollpanel dl a.ui-commandlink"
         )
     )
@@ -374,13 +401,21 @@ def _report(
     yield f"result: {problem or 'the notice list was opened'}"
     yield from summary
     for number, answer in enumerate(answers, 1):
-        kind = classify(answer.html, after_login=answer.method == "POST").value
+        partial = is_partial(answer.html)
+        after_login = answer.method == "POST"
+        kind = "partial" if partial else classify(answer.html, after_login=after_login).value
         yield ""
         yield (
             f"=== {number}. {answer.method} {_path(answer.path)} -> {answer.status} "
             f"{answer.media_type}, {len(answer.html):,} chars, page kind: {kind}"
         )
-        yield from describe_page(answer.html)
+        if not partial:
+            yield from describe_page(answer.html)
+            continue
+        for target, content in partial_updates(answer.html):
+            yield f"=== update of {_identifier(target)}"
+            if "javax.faces.ViewState" not in target:
+                yield from describe_page(content)
 
 
 def main() -> int:

@@ -98,6 +98,17 @@ def test_all_notices_are_shown_and_stay_unread(tmp_path: Path) -> None:
     assert "entries that share title and date with another: 2" in report
 
 
+def test_the_tab_is_opened_first_if_the_button_alone_is_not_enough(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice(f"marker{number}") for number in range(20)])
+    portal.tab_change_required = True
+    result = run(portal, tmp_path / "out")
+    assert result.problem is None
+    report = result.report.read_text()
+    assert "steps: button, tab, button" in report
+    assert "=== update of funcForm" in report
+    assert "marker" not in report
+
+
 def test_a_changed_number_of_unread_notices_is_a_problem(tmp_path: Path) -> None:
     portal = FakePortal([FakeNotice(f"a{number}") for number in range(20)])
 
