@@ -440,7 +440,10 @@ def same_content(old: VersionContent, new: VersionContent) -> bool: ...
 
 ```python
 class Archive:
-    def apply_list(self, matches: Sequence[Match], complete: bool, at: datetime) -> list[CatalogRecord]: ...
+    def apply_list(self, matches: Sequence[Match], *, complete: bool, at: datetime
+                   ) -> list[CatalogRecord | None]: ...        # one per match, None if ambiguous
+    def settle(self, entry: ListEntry, notice_id: str | None, *, alone: bool, at: datetime
+               ) -> CatalogRecord: ...                         # what an ambiguous entry turned out to be
     def records(self) -> list[CatalogRecord]: ...
     def version(self, notice_id: str, number: int | None = None) -> StoredVersion | None: ...
     def save_version(self, notice_id: str, draft: VersionDraft) -> SaveResult: ...   # first_fetch, unchanged, updated, not_archived
@@ -453,6 +456,8 @@ class Archive:
     def journal_remove(self, notice_id: str) -> None: ...
     # also implements StateStore
 ```
+- **Settling**: after an ambiguous entry was fetched, `settle` records which notice it is, or registers a new one. It counts as posted only if no other entry of the list shares its key. Otherwise it stays `unconfirmed`, because once one of several like notices leaves the portal, nothing tells which one is left (6.9).
+- A failed write changes nothing and raises `ArchiveError`, which quotes no content. A journal entry may have a provisional identifier, so it does not refer to `notices`.
 - **Files before rows**: a blob is written to `staging/`, flushed, and renamed to its hash. The version and attachment rows are then committed in one transaction. `staging/` is emptied at startup.
 - **Capacity**: usage is the size of the database and all blobs. An item that would pass `ARCHIVE_LIMIT_MB`, or leave less than 50 MB free on the disk, is not archived, and archiving stops. The 50 MB keep the catalog, journal, and login state writable. A stop caused by the limit is re-evaluated at startup, and one caused by the disk at every call.
 - **Not archived**: attachments have the status `archived`, `too_large`, `capacity`, or `failed`. When such an attachment is fetched later and archiving is possible again, it is archived then.

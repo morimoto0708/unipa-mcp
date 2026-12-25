@@ -124,7 +124,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 2.7_
   - _Boundary: Matching_
   - _Requirements: 6.1, 6.2, 6.4, 6.8, 6.9_
-- [ ] 3.4 (P) Persist the catalog, the shared state, and the restore journal
+- [x] 3.4 (P) Persist the catalog, the shared state, and the restore journal
   - Create the schema with a version check, give each notice a permanent random identifier, and restrict file permissions
   - Apply a list result so that notices are marked as removed only by a complete list
   - Done when identifiers, state, request times, and journal entries survive reopening, and a partial list marks nothing as removed
@@ -288,5 +288,7 @@ The name and address of the university stay in git-ignored files. They must not 
 - A file must be prepared by a partial request before it is downloaded; `pages.attachments` has the fields for both. Without the first one the portal sends a page.
 - An expired session is `PageKind.EXPIRED`, a small page without a login form; partial answers may have spaces around `CDATA`.
 - The portal announces no file sizes in its headers; count bytes while receiving, and use `displayed_size` before that.
+- Opening `Archive` empties `staging/`, so only one process may open it; `clear-login-stop` (5.4) must not run it beside a running server without care for that.
+- After fetching an ambiguous notice, call `Archive.settle`; `alone` is false while another entry of the list has the same key.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.
