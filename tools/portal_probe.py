@@ -340,9 +340,9 @@ async def _open_list(
     try:
         async with session, pacer.lane(call.deadline):
             first = await session.open_page(NOTICE_PAGE, call)
-            last, steps = await _show_all(session, first, call)
+            last = await _show_all(session, first, call)
             before, after = list_tabs(first), list_tabs(last)
-            summary = [f"steps: {', '.join(steps) or 'none'}", *_summary(before, after, last)]
+            summary = list(_summary(before, after, last))
     except NoticesError as error:
         return f"{error.code}: {error}", summary
     everything = after.get(ALL_TAB, ListTab(0, None))
@@ -355,24 +355,14 @@ async def _open_list(
     return None, summary
 
 
-async def _show_all(session: PortalSession, html: str, call: CallContext) -> tuple[str, list[str]]:
-    """Press the button. If that is not enough, open the tab first, as a person does."""
-    steps: list[str] = []
-    for tab_first in (False, True):
-        if (fields := show_all(html)) is None or _complete(html):
-            break
-        if tab_first:
-            html = await session.update(html, open_all_tab(html), call)
-            steps.append("tab")
-            fields = show_all(html) or fields
+async def _show_all(session: PortalSession, html: str, call: CallContext) -> str:
+    """Open the tab of all notices, then press its button, which has no effect without the tab."""
+    if show_all(html) is None:
+        return html
+    html = await session.update(html, open_all_tab(html), call)
+    if fields := show_all(html):
         html = await session.update(html, fields, call)
-        steps.append("button")
-    return html, steps
-
-
-def _complete(html: str) -> bool:
-    tab = list_tabs(html).get(ALL_TAB)
-    return tab is not None and tab.shown == tab.total
+    return html
 
 
 def _summary(before: dict[str, ListTab], after: dict[str, ListTab], html: str) -> Iterator[str]:
@@ -386,13 +376,14 @@ def _summary(before: dict[str, ListTab], after: dict[str, ListTab], html: str) -
         else:
             yield f"{name}: {first.total or 0} in total, then {last.total or 0}"
     entries = Counter(
-        (link.get_text(strip=True), str(link.next_sibling).strip())
+        " ".join(link.parent.get_text(" ").split())  # category, title, and date
         for link in parse(html).select(
             "div.ui-tabs-panels > div:nth-of-type(2) div.ui-scrollpanel dl a.ui-commandlink"
         )
+        if link.parent
     )
     shared = sum(count for count in entries.values() if count > 1)
-    yield f"entries that share title and date with another: {shared}"
+    yield f"entries that share category, title, and date with another: {shared}"
 
 
 def _report(

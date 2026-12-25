@@ -79,14 +79,25 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - The portal redrew the page and switched to the tab 全表示, without a message, but still showed 15 of 89 entries.
 - **Implications**: The button seems to need the partial request that a browser sends; why the ordinary post has no effect is not known. The session gets `update`, which sends such a request and puts the changed parts into the open page. The probe tries the button first, and then the tab followed by the button. The next run shows which of them works.
 
+### Fifth run on the real portal: all notices
+- **Context**: Same day, with partial requests. The Student allowed the raw output of this run to be read; titles were not copied anywhere.
+- **Findings**:
+  - The button alone had no effect again. Opening the tab 全表示 and then sending the button showed all 89 entries, and the button disappeared.
+  - 既読 (27) and 未読 (62) did not change. In all 89 entries the bold title and the second checkbox agree, and 62 are unread.
+  - Every entry has a date, from 2021 to today, and the entries are ordered by it.
+  - 6 entries share title and date with another. Only 2 also share the category.
+  - Each partial answer renews the tokens of all forms.
+  - Login, reminder, and the whole list took 9 requests and about 9 seconds. Without a login the list takes 4 requests. The answers of the list are 0.5 to 0.7 MB each; merging and reading one takes up to a second.
+- **Implications**: The list key gets the category as well. The 2 entries that still share a key are ambiguous and are always fetched, as designed. All notices stay on the portal for years, so the first archiving of old notices needs many calls.
+
 ### Gate results
 | Gate | Result | Decision |
 |------|--------|----------|
 | G1 | Login and list work over HTTP; detail open | Continue |
 | G4 | No permanent ID | Go to G5 |
-| G5 | Posting date is shown | List key is title and date; ambiguity over all entries is checked in the next run |
+| G5 | Posting date is shown, category too | List key is title, posting date, and category; 2 of 89 entries stay ambiguous |
 | G6 | One tab holds all notices | Read 全表示 only |
-| G7 | 15 entries at first, total shown | Send すべて表示する as a partial request and compare with the total; the next run confirms it |
+| G7 | 15 entries at first, total shown | Confirmed: open the tab 全表示, send すべて表示する, both as partial requests, and compare with the total |
 
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.

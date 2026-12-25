@@ -28,7 +28,15 @@ from notices_mcp.models import (
     SessionFailed,
 )
 from notices_mcp.pacer import Pacer
-from notices_mcp.pages import ALL_TAB, ListTab, PageKind, classify, list_tabs, show_all
+from notices_mcp.pages import (
+    ALL_TAB,
+    ListTab,
+    PageKind,
+    classify,
+    list_tabs,
+    open_all_tab,
+    show_all,
+)
 from notices_mcp.session import TOP_PAGE, DownloadRequest, PortalPage, PortalSession
 
 NOTICES = PortalPage(menu_label="掲示板")
@@ -297,6 +305,7 @@ def test_an_update_returns_the_page_with_its_changes_and_keeps_the_tokens_curren
     async def scenario(bench: Bench) -> None:
         call = bench.call()
         html = await bench.session.open_page(NOTICES, call)
+        html = await bench.session.update(html, open_all_tab(html), call)
         fields = show_all(html)
         assert fields is not None
         html = await bench.session.update(html, fields, call)

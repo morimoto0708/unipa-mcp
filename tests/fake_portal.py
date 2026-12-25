@@ -61,7 +61,6 @@ class FakePortal:
         self.notices = notices or []
         self.password = PASSWORD
         self.maintenance = False
-        self.tab_change_required = False
         self.partial_redirect = ""
         self.page_type = "text/html"  # the real portal sometimes labels a page text/xml
         self.sessions_never_work = False
@@ -148,7 +147,7 @@ class FakePortal:
                 notice.unread = f"funcForm:unread:{number}_input" in fields
             if not partial:  # recorded: the portal redraws the page, but shows no more entries
                 return self._portal_page(session, self._notice_list(session))
-            session.all_shown = session.all_tab_opened or not self.tab_change_required
+            session.all_shown = session.all_tab_opened
             return self._partial(session)
         if partial and fields.get("javax.faces.behavior.event") == "tabChange":
             session.all_tab_opened = fields.get("funcForm:tabArea_tabindex") == "1"

@@ -408,7 +408,7 @@ class NoticeBoard:
                  ) -> AbstractAsyncContextManager[DownloadStream]: ...
     async def restore_unread(self, entry: ListEntry, call: CallContext) -> None: ...
 ```
-- `PortalList.complete` is true only if every tab and page was read and the entry count equals the displayed total, when there is one. `fetch_list` opens the list, sends すべて表示する of the tab 全表示 with `update` if it is there, and compares with 全N件.
+- `PortalList.complete` is true only if every tab and page was read and the entry count equals the displayed total, when there is one. `fetch_list` opens the list, opens the tab 全表示 and sends its button すべて表示する with `update` if it is there, and compares with 全N件.
 - Every request that sends `funcForm` from the list carries `pages.browser_fields`. The checkboxes of the list hold the read state of each notice, and in a form a missing one means switched off.
 - Allowed portal writes are login and `restore_unread`. `NoticeBoard` has no other state-changing operation, and `restore_unread` is refused for a notice that was read before the call.
 
@@ -420,12 +420,12 @@ class NoticeBoard:
 def match(entries: Sequence[ListEntry], records: Sequence[CatalogRecord]) -> list[Match]: ...
 def same_content(old: VersionContent, new: VersionContent) -> bool: ...
 ```
-- **List key**: the permanent ID if G4 finds one, otherwise the normalized title and posting date.
+- **List key**: the permanent ID if G4 finds one, otherwise the normalized title, posting date, and category. G4 found no permanent ID. The category was added after G5, because 6 of 89 entries shared title and date, but only 2 shared all three.
 - `match` returns `Certain(record)` only if exactly one entry and exactly one record share the key and that record was still posted at the last complete check. It returns `Unseen` if no record has the key, and `Ambiguous(candidates)` in every other case, including a notice that reappears after removal.
 - An ambiguous entry is always fetched. If its content equals a candidate, it **is** that record. Otherwise it is registered as a separate notice, because an update and a different notice with the same title cannot be told apart.
 - Until then an ambiguous entry has a provisional identifier (`p-…`) that is valid only in memory. The response to `get_notices` returns the permanent `id` together with `requested_id`.
 - `same_content` compares SHA-256 hashes: one over the normalized title, body text, sender, category, and period, and one per attachment. If either side of an attachment has no content hash, its file name and displayed size are compared instead. Tokens, element IDs, and raw HTML are not part of any hash.
-- Known limits: if a notice's title or posting date itself changes, it appears as a new notice, and the old one as no longer posted.
+- Known limits: if a notice's title, posting date, or category itself changes, it appears as a new notice, and the old one as no longer posted.
 
 #### Archive
 

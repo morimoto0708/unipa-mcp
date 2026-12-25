@@ -83,12 +83,11 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 2.11_
   - _Boundary: Pages, PortalSession, Probe_
   - _Requirements: 2.2, 7.1_
-- [ ] 2.7 Record the list results from the real portal
+- [x] 2.7 Record the list results from the real portal
   - The Student runs the probe and shares only the redacted report; the agent never sees the raw pages
   - Decide gates G4 to G7 and the list part of G1: permanent identifier, posting date, tabs, pages, and the displayed total
   - If neither a permanent identifier nor a posting date exists, stop and return to the requirements with the Student
   - Done when the result and decision of each of these gates are recorded in `research.md`
-  - _Blocked: Student action_
   - _Requirements: 2.2, 2.5, 6.8_
 - [ ] 2.8 Extend the probe to details, unread state, attachments, and expired sessions
   - Open only a notice that the Student names and confirms, and compare its unread state before and after
@@ -106,7 +105,7 @@ The name and address of the university stay in git-ignored files. They must not 
 
 - [ ] 3. Core: parsing, matching, archive, and notice operations
 - [ ] 3.1 (P) Read the notice list from portal pages
-  - Read title, posting date or permanent identifier, attention mark, and unread state of each entry from inside that entry
+  - Read title, posting date, category, attention mark, and unread state of each entry from inside that entry
   - Read the displayed total and the further pages or tabs found in the gate
   - Done when hand-made pages that follow the recorded structure give the right state for entries with different states
   - _Depends: 2.2, 2.7_
@@ -285,5 +284,6 @@ The name and address of the university stay in git-ignored files. They must not 
 - The portal may answer an action with the same page and a script call `autoTransition();`; the next page then needs one more request, see `requested_transition`.
 - Requests that send `funcForm` from the notice list must carry `browser_fields`; a checkbox that is left out means switched off and could mark notices as read.
 - Some buttons do nothing in an ordinary form post; use `PortalSession.update` for them.
+- The full notice list needs `open_all_tab` and then `show_all`, both through `PortalSession.update`; see `_show_all` in the probe.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

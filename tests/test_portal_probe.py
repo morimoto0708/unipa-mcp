@@ -44,8 +44,8 @@ def test_the_report_shows_the_structure_but_no_text_or_value(tmp_path: Path) -> 
 
 def test_repeated_rows_are_summarized(tmp_path: Path) -> None:
     report = run(FakePortal(NOTICES), tmp_path / "out").report.read_text()
-    # Three rows and the summary, for the first 15 entries and for all 21.
-    assert report.count("div.alignRight") == 8
+    # Three rows and the summary, for the list, for its opened tab, and for all entries.
+    assert report.count("div.alignRight") == 12
     assert "12 more" in report
     assert "18 more" in report
 
@@ -86,27 +86,21 @@ def test_the_probe_passes_a_survey_reminder(tmp_path: Path) -> None:
 
 def test_all_notices_are_shown_and_stay_unread(tmp_path: Path) -> None:
     notices = [FakeNotice(f"a{number}", unread=number % 2 == 0) for number in range(20)]
-    notices += [FakeNotice("a0"), FakeNotice("a0", posted_on="2026/04/02")]
+    notices += [
+        FakeNotice("a0"),
+        FakeNotice("a0", category="b"),
+        FakeNotice("a0", posted_on="2026/04/02"),
+    ]
     portal = FakePortal(notices)
     before = [notice.unread for notice in notices]
     result = run(portal, tmp_path / "out")
     assert result.problem is None
     assert [notice.unread for notice in notices] == before
     report = result.report.read_text()
-    assert "全表示: 15 of 22 shown, then 22 of 22" in report
-    assert "未読: 12 in total, then 12" in report
-    assert "entries that share title and date with another: 2" in report
-
-
-def test_the_tab_is_opened_first_if_the_button_alone_is_not_enough(tmp_path: Path) -> None:
-    portal = FakePortal([FakeNotice(f"marker{number}") for number in range(20)])
-    portal.tab_change_required = True
-    result = run(portal, tmp_path / "out")
-    assert result.problem is None
-    report = result.report.read_text()
-    assert "steps: button, tab, button" in report
+    assert "全表示: 15 of 23 shown, then 23 of 23" in report
+    assert "未読: 13 in total, then 13" in report
+    assert "entries that share category, title, and date with another: 2" in report
     assert "=== update of funcForm" in report
-    assert "marker" not in report
 
 
 def test_a_changed_number_of_unread_notices_is_a_problem(tmp_path: Path) -> None:
