@@ -70,6 +70,7 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - Unread is shown twice: the link has the class `fontBold`, and the second checkbox is checked. Both agree in all entries and with the tabs 既読 and 未読. The first checkbox is checked when **no** flag is set. An important entry lacks `hiddenStyle` on `i.iconColorAttention`.
   - No two of the visible entries share title and date. The entries that were not visible are unknown.
 - **Implications**: All requests that send `funcForm` from the list must carry all of its fields (`pages.browser_fields`), because a missing checkbox means switched off in a form and could mark notices as read. This follows from how forms work; it was not tried on the portal. `get-unipa` leaves the checkboxes out.
+- **Observed by the Student in a browser**: すべて表示する alone does not mark notices as read. The same request from the probe is still to be confirmed.
 
 ### Gate results
 | Gate | Result | Decision |
