@@ -32,7 +32,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when tests with a fake clock show the spacing, the limit, and the limit after a restart
   - _Boundary: Pacer_
   - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5_
-- [ ] 2.2 (P) Recognize portal page kinds and read form tokens
+- [x] 2.2 (P) Recognize portal page kinds and read form tokens
   - Tell apart a login page, a login page with an error message after submitting, a normal portal page, and anything else
   - Name the failed expectation when a page has an unexpected structure, without quoting page text
   - Done when hand-made pages of each kind, including maintenance and server error pages, are classified correctly

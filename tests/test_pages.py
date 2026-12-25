@@ -1,0 +1,109 @@
+import pytest
+
+from notices_mcp.models import PageStructureError
+from notices_mcp.pages import PageKind, classify, form_state, login_form, menu_id
+
+TOKENS = """
+<input type="hidden" name="rx-token" value="t1"><input type="hidden" name="rx-loginKey" value="k1">
+<input type="hidden" name="rx-deviceKbn" value="1">
+<input type="hidden" name="rx-loginType" value="">
+<input type="hidden" name="javax.faces.ViewState" value="v1">"""
+
+LOGIN = """<html><body>{message}
+<form id="loginForm" name="loginForm" action="/uprx/login.xhtml" method="post">
+<input type="hidden" name="loginForm" value="loginForm">
+<input type="text" name="loginForm:userId"><input type="password" name="loginForm:password">
+<button name="loginForm:loginButton" type="submit">ログイン</button>
+<input type="hidden" name="javax.faces.ViewState" value="v0"></form></body></html>"""
+
+ERROR = '<span class="ui-messages-error-detail">{}</span>'
+
+PORTAL = f"""<html><body><form id="headerForm" action="/uprx/top.xhtml">{TOKENS}</form>
+<form id="menuForm"><ul><li><a class="ui-menuitem-link"
+ data-pfconfirmcommand="PrimeFaces.addSubmitParam('menuForm',{{'menuForm:mainMenu_menuid':'2_0_1'}})">
+ <span class="ui-menuitem-text">掲示板</span></a></li>
+ <li><a class="ui-menuitem-link" href="#"><span class="ui-menuitem-text">予定</span></a></li>
+ </ul></form></body></html>"""
+
+MAINTENANCE = "<html><body><h1>ただいまメンテナンス中です</h1></body></html>"
+SERVER_ERROR = "<html><body><h1>500 Internal Server Error</h1><p>secret-text</p></body></html>"
+
+
+@pytest.mark.parametrize("after_login", [False, True])
+@pytest.mark.parametrize(
+    ("html", "kind"),
+    [
+        (LOGIN.format(message=""), PageKind.LOGIN),
+        (LOGIN.format(message=ERROR.format("  ")), PageKind.LOGIN),
+        (PORTAL, PageKind.PORTAL),
+        (MAINTENANCE, PageKind.UNKNOWN),
+        (SERVER_ERROR, PageKind.UNKNOWN),
+        (MAINTENANCE.replace("<h1>", ERROR.format("中止") + "<h1>"), PageKind.UNKNOWN),
+        ("", PageKind.UNKNOWN),
+    ],
+)
+def test_page_kinds(html: str, kind: PageKind, after_login: bool) -> None:
+    assert classify(html, after_login=after_login) is kind
+
+
+def test_an_error_message_means_rejection_only_after_submitting() -> None:
+    html = LOGIN.format(message=ERROR.format("ログインできません"))
+    assert classify(html, after_login=True) is PageKind.LOGIN_REJECTED
+    assert classify(html, after_login=False) is PageKind.LOGIN
+
+
+def test_a_portal_page_that_shows_an_error_message_is_still_a_portal_page() -> None:
+    html = PORTAL.replace("<body>", "<body>" + ERROR.format("入力エラー"))
+    assert classify(html, after_login=True) is PageKind.PORTAL
+
+
+def test_tokens_are_read_from_a_portal_page() -> None:
+    state = form_state(PORTAL)
+    assert state.action == "/uprx/top.xhtml"
+    assert state.fields == {
+        "rx-token": "t1",
+        "rx-loginKey": "k1",
+        "rx-deviceKbn": "1",
+        "rx-loginType": "",
+        "javax.faces.ViewState": "v1",
+    }
+
+
+def test_the_login_form_keeps_hidden_values_and_the_button() -> None:
+    form = login_form(LOGIN.format(message=""))
+    assert form.action == "/uprx/login.xhtml"
+    assert form.fields == {
+        "loginForm": "loginForm",
+        "loginForm:loginButton": "",
+        "javax.faces.ViewState": "v0",
+    }
+
+
+def test_menu_items_are_found_by_label() -> None:
+    assert menu_id(PORTAL, "掲示板") == "2_0_1"
+
+
+@pytest.mark.parametrize("label", ["予定", "ないもの"])
+def test_a_menu_item_that_cannot_be_opened_is_an_unexpected_structure(label: str) -> None:
+    with pytest.raises(PageStructureError):
+        menu_id(PORTAL, label)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        SERVER_ERROR,
+        PORTAL.replace('name="rx-token"', 'name="secret-text"'),
+        PORTAL.replace('action="/uprx/top.xhtml"', ""),
+    ],
+)
+def test_a_structure_error_names_the_rule_and_quotes_no_page_text(html: str) -> None:
+    with pytest.raises(PageStructureError) as caught:
+        form_state(html)
+    assert caught.value.rule
+    assert "secret-text" not in str(caught.value)
+
+
+def test_a_login_form_without_its_input_fields_is_an_unexpected_structure() -> None:
+    with pytest.raises(PageStructureError):
+        login_form(LOGIN.format(message="").replace("loginForm:password", "other"))

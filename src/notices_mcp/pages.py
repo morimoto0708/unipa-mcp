@@ -1,0 +1,107 @@
+"""Pure functions that turn portal pages into typed values.
+
+A page that lacks an expected element raises PageStructureError, which names the element and never
+quotes the page.
+"""
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+from functools import lru_cache
+
+from bs4 import BeautifulSoup, Tag
+
+from notices_mcp.models import PageStructureError
+
+USER_ID_FIELD = "loginForm:userId"
+PASSWORD_FIELD = "loginForm:password"  # noqa: S105  the name of the field, not a password
+
+_TOKEN_FIELDS = (
+    "rx-token",
+    "rx-loginKey",
+    "rx-deviceKbn",
+    "rx-loginType",
+    "javax.faces.ViewState",
+)
+_MENU_ID = re.compile(r"'menuForm:mainMenu_menuid'\s*:\s*'([^']+)'")
+
+
+class PageKind(Enum):
+    LOGIN = "login"
+    LOGIN_REJECTED = "login_rejected"
+    PORTAL = "portal"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class FormState:
+    """Where a form is sent, and the fields that every request must carry along."""
+
+    action: str
+    fields: Mapping[str, str]
+
+
+def classify(html: str, *, after_login: bool) -> PageKind:
+    """Tell what a page is. `after_login` means that it answers submitted credentials."""
+    page = _parse(html)
+    if page.select_one("form#headerForm input[name=rx-token]"):
+        return PageKind.PORTAL
+    if not page.select_one("form#loginForm"):
+        return PageKind.UNKNOWN
+    messages = page.select("span.ui-messages-error-detail")
+    if after_login and any(message.get_text(strip=True) for message in messages):
+        return PageKind.LOGIN_REJECTED
+    return PageKind.LOGIN
+
+
+def form_state(html: str) -> FormState:
+    """Read the tokens that the next request to the portal must send."""
+    form = _require(_parse(html), "form#headerForm")
+    fields = {
+        name: _attribute(_require(form, f'input[name="{name}"]'), "value") for name in _TOKEN_FIELDS
+    }
+    return FormState(_attribute(form, "action"), fields)
+
+
+def login_form(html: str) -> FormState:
+    """Read the login form as a browser would send it, without the user ID and the password."""
+    form = _require(_parse(html), "form#loginForm")
+    for name in (USER_ID_FIELD, PASSWORD_FIELD):
+        _require(form, f'input[name="{name}"]')
+    fields: dict[str, str] = {}
+    for control in form.select("input[name][value], button[name]"):
+        name = _attribute(control, "name")
+        unchecked = control.get("type") in ("checkbox", "radio") and not control.has_attr("checked")
+        if name not in (USER_ID_FIELD, PASSWORD_FIELD) and not unchecked:
+            fields[name] = str(control.get("value") or "")
+    return FormState(_attribute(form, "action"), fields)
+
+
+def menu_id(html: str, label: str) -> str:
+    """Find the identifier of a main menu item by its visible label."""
+    for link in _parse(html).select("a.ui-menuitem-link[data-pfconfirmcommand]"):
+        if link.get_text(strip=True) == label:
+            found = _MENU_ID.search(_attribute(link, "data-pfconfirmcommand"))
+            if found:
+                return found[1]
+    raise PageStructureError("main menu item")
+
+
+@lru_cache(maxsize=2)  # one page is usually read by several functions in a row
+def _parse(html: str) -> BeautifulSoup:
+    return BeautifulSoup(html, "html5lib")
+
+
+def _require(parent: Tag, selector: str) -> Tag:
+    found = parent.select_one(selector)
+    if found is None:
+        raise PageStructureError(selector)
+    return found
+
+
+def _attribute(tag: Tag, name: str) -> str:
+    value = tag.get(name)
+    if not isinstance(value, str):
+        raise PageStructureError(f"{tag.name}[{name}]")
+    return value
