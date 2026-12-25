@@ -112,7 +112,6 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - The form has buttons that open the previous and the next notice, and a toggle for the flag. It has no toggle for the read state.
   - Attachments are not in the table. A button 添付資料を確認 at the bottom shows them.
 - **Implications**: `UnreadMode.RESTORE` is proven. Requests from the detail must never name the previous or next button, because each would open another notice; `show_files` finds its button by the label. Reading the names and sizes of attachments takes one more request per notice.
-- **Still open**: the answer to an expired session (G9).
 
 ### Eighth run on the real portal: the files of a notice
 - **Context**: Same day, probe step `attachment` on an unread notice with two files. The Student allowed the output of this run to be read; only structure, sizes, and counts were taken from it.
@@ -122,7 +121,19 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - The probe sent only the hidden button. The portal answered with an ordinary page and no file.
   - The Student saw in the browser that a notice without attachments does not have the button 添付資料を確認.
   - Opening changed one of 89 entries, and after restoring all 89 were as before, although the download had failed.
-- **Implications**: The button tells whether a notice has attachments, so notices without it need no further request. A file takes two requests, first to prepare and then to receive. `pages.attachments` reads the fields for both, and the probe sends both. This order is taken from the script of the page; that it delivers the file is not confirmed yet (G8).
+- **Implications**: The button tells whether a notice has attachments, so notices without it need no further request. A file takes two requests, first to prepare and then to receive. `pages.attachments` reads the fields for both, and the probe sends both. This order is taken from the script of the page; the ninth run confirms it.
+
+### Ninth run on the real portal: receiving a file, and an expired session
+- **Context**: Same day, probe steps `attachment` and `expired`. The Student allowed the output of both runs to be read; only structure, sizes, and counts were taken from it.
+- **Findings, `attachment`**:
+  - With the two requests the portal sent the file: `application/pdf`, 57,926 bytes, listed as `57KB`, with a `content-disposition` that has a `filename`.
+  - The file came compressed and without a usable size in the headers, so its exact size is known only after the download.
+  - After restoring, all 89 entries were as before.
+- **Findings, `expired`** (the session cookie was replaced by an invalid one):
+  - The portal does not show its login page. It sends a small page of its own, status 200, without the login form: "自動的にログアウトされました" in `div.infoNmlMsgArea p.innerInfo`.
+  - A partial request gets the same page as an update of `javax.faces.ViewRoot`, labelled `text/html` and with spaces around the `CDATA` sections.
+  - The code recognized neither, so a new login would not have started. Both saved answers are recognized since the correction (`PageKind.EXPIRED`).
+- **Implications**: G8 and G9 are decided. A size limit cannot rely on headers. Not seen: a maintenance page and a rejected login. They were not provoked, because failed logins could lock the account; the conservative rules stay.
 
 ### Gate results
 | Gate | Result | Decision |
@@ -134,6 +145,12 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
 | G5 | Posting date is shown, category too | List key is title, posting date, and category; 2 of 89 entries stay ambiguous |
 | G6 | One tab holds all notices | Read 全表示 only |
 | G7 | 15 entries at first, total shown | Confirmed: open the tab 全表示, send すべて表示する, both as partial requests, and compare with the total |
+| G8 | Files download over HTTP in two requests; name and rounded size are shown, no exact size in advance | Continue |
+| G9 | An expired session gets a page of its own; maintenance and rejected login not seen | `PageKind.EXPIRED`; keep the conservative rules for the rest |
+
+**Chosen unread method**: `UnreadMode.RESTORE`.
+
+**Deviations from the design**, now changed there: an expired session is a page kind of its own; each file takes two requests; sizes come from the list of files, not from response headers.
 
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.

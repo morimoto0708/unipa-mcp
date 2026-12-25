@@ -339,7 +339,8 @@ Pure functions. An unexpected structure raises `PageStructureError(rule)`, where
 
 ```python
 class PageKind(Enum):
-    LOGIN = "login"; LOGIN_REJECTED = "login_rejected"; PORTAL = "portal"; UNKNOWN = "unknown"
+    LOGIN = "login"; LOGIN_REJECTED = "login_rejected"; EXPIRED = "expired"
+    PORTAL = "portal"; UNKNOWN = "unknown"
 
 def classify(html: str, *, after_login: bool) -> PageKind: ...
 def form_state(html: str) -> FormState: ...              # rx tokens, ViewState, action
@@ -478,7 +479,7 @@ class NoticeService:
 - **Removed notices**: `posting_status` becomes `removed` only through a complete list. Members of an ambiguous group are `unconfirmed`. Notices that were removed without ever being archived are no longer listed.
 - **Deadline**: when it is reached, no new work starts and restoration runs in the reserved time. Finished notices are returned and the rest are listed as `not_completed`. Attachments that were already downloaded stay as an incomplete version; a call within 15 minutes, forced or not, reopens the notice, checks that the text is unchanged, and downloads only what is missing.
 - An attachment whose download alone uses up a whole call gets the status `failed`, so that it cannot block the notice forever.
-- **While archiving is stopped**: a normal fetch reads only the response headers of each attachment to learn its size. A forced fetch downloads the attachments to compare them and leaves them in the spool.
+- **While archiving is stopped**: a normal fetch takes the size of each attachment from the list of files and downloads nothing, because the portal does not announce sizes in its headers (G8). A forced fetch downloads the attachments to compare them and leaves them in the spool.
 
 ### Interface
 
@@ -508,7 +509,7 @@ All tools are registered with `structured_output=False` and `read_only_hint=True
 
 - `ListEntryOut`: `id`, `title`, `posted_on` (null if the portal does not show it), `unread`, `attention`, `first_seen_at`, `posting_status` (`posted`, `removed`, `unconfirmed`), `archived`, `content_fetched_at`.
 - `NoticeOut`: `id`, `requested_id`, `title`, `body`, `sender`, `category`, `period`, `fetched_at`, `confirmed_at`, `source` (`archive`, `portal`), `change` (`first_fetch`, `unchanged`, `updated`, null), `version`, `versions` (number and time), `posting_status`, `attachments`, `not_archived`.
-- `AttachmentOut`: `id`, `file_name`, `media_type`, `size` (null only if the portal does not report it), `archived`, `not_archived_reason`.
+- `AttachmentOut`: `id`, `file_name`, `media_type`, `size` (exact after a download, before that the rounded size that the portal displays; null only if it displays none), `archived`, `not_archived_reason`.
 - `version` requires exactly one ID and cannot be combined with `force`. `cursor` in `list_notices` cannot be combined with other arguments, because the snapshot fixes the filters.
 - Binary: `EmbeddedResource` with `blob`, or `ImageContent` for images. Its URI is `attachment://{id}/{encoded file name}`.
 - Base64: parts of at most `MAX_TEXT_CHARS`, cut at multiples of 4 characters. The cursor holds the offset and the content hash; a different hash gives `attachment_changed`.

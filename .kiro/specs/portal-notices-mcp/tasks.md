@@ -96,11 +96,10 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 2.7_
   - _Boundary: Probe_
   - _Requirements: 1.2, 7.5_
-- [ ] 2.9 Record the detail results from the real portal
+- [x] 2.9 Record the detail results from the real portal
   - The Student runs each step and shares only the redacted report
   - Decide gates G2, G3, G8, G9, and the rest of G1, and with them the unread method; unread notices stay protected unless a method is proven
   - Done when the results, the chosen unread method, and any deviation from the design are recorded in `research.md`
-  - _Blocked: Student action_
   - _Requirements: 7.1, 7.4_
 
 - [ ] 3. Core: parsing, matching, archive, and notice operations
@@ -288,5 +287,7 @@ The name and address of the university stay in git-ignored files. They must not 
 - `pages.list_entries` was written for the probe; 3.1 completes it and its tests instead of starting anew. `ListEntry` has the category.
 - The detail has buttons that open the previous and next notice; never send them. `pages.show_files` gives the request for the attachments.
 - A file must be prepared by a partial request before it is downloaded; `pages.attachments` has the fields for both. Without the first one the portal sends a page.
+- An expired session is `PageKind.EXPIRED`, a small page without a login form; partial answers may have spaces around `CDATA`.
+- The portal announces no file sizes in its headers; count bytes while receiving, and use `displayed_size` before that.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

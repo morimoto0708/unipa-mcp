@@ -83,7 +83,7 @@ def test_an_expired_session_and_maintenance() -> None:
     async def scenario(browser: Browser) -> None:
         top = await log_in(browser)
         portal.expire_session()
-        assert classify(await submit(browser, top, {}), after_login=False) is PageKind.LOGIN
+        assert classify(await submit(browser, top, {}), after_login=False) is PageKind.EXPIRED
         portal.maintenance = True
         page = (await browser.get(BASE_URL)).text
         assert classify(page, after_login=False) is PageKind.UNKNOWN

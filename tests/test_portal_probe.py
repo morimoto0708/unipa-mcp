@@ -388,6 +388,17 @@ def test_an_unconfirmed_read_state_is_reported(tmp_path: Path) -> None:
     assert "check it in the browser" in (result.problem or "")
 
 
+def test_the_expired_step_fails_if_the_answer_is_not_recognized(tmp_path: Path) -> None:
+    portal = FakePortal(_notices())
+
+    def change(request: httpx2.Request) -> None:
+        portal.maintenance = "=000" in request.headers.get("cookie", "")
+
+    portal.before_answer = change
+    result = run(portal, tmp_path / "out", step="expired")
+    assert "not recognized" in (result.problem or "")
+
+
 def test_the_expired_step_shows_the_answers_to_a_discarded_session(tmp_path: Path) -> None:
     portal = FakePortal(_notices())
     before = _states(portal)

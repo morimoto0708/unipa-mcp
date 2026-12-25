@@ -5,6 +5,7 @@ from fake_portal import (
     REMINDER_BUTTON,
     SHOW_ALL,
     TRANSITION,
+    expired_answer,
     prepare_button,
     survey_reminder,
     transition_script,
@@ -77,6 +78,16 @@ def test_page_kinds(html: str, kind: PageKind, after_login: bool) -> None:
 def test_a_page_with_an_xml_declaration_is_read_without_a_warning() -> None:
     page = '<?xml version="1.0" encoding="UTF-8" ?>\n<!DOCTYPE html>' + PORTAL
     assert classify(page, after_login=False) is PageKind.PORTAL
+
+
+def test_the_notice_of_an_automatic_logout_means_that_the_session_has_expired() -> None:
+    page = expired_answer(partial=False).text
+    assert classify(page, after_login=False) is PageKind.EXPIRED
+    assert classify(page.replace("ログアウトされました", "停止しています"), after_login=False) is (
+        PageKind.UNKNOWN
+    )
+    answer = expired_answer(partial=True).text
+    assert classify(apply_partial(PORTAL, answer), after_login=False) is PageKind.EXPIRED
 
 
 def test_an_error_message_means_rejection_only_after_submitting() -> None:

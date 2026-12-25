@@ -292,7 +292,7 @@ class PortalSession:
         if kind is PageKind.PORTAL:
             return
         self._page = None
-        if kind is not PageKind.LOGIN:
+        if kind not in (PageKind.LOGIN, PageKind.EXPIRED):
             raise PortalUnavailable("the portal sent an unknown page")
         if call.relogin_used:
             raise SessionFailed("the session still looks expired after a new login")

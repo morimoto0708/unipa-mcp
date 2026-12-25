@@ -37,7 +37,7 @@ _TRANSITION_SOURCE = re.compile(
 )
 _TOTAL = re.compile(r"全\s*(\d+)\s*件")
 _XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
-_UPDATE = re.compile(r'<update id="([^"]+)"><!\[CDATA\[(.*?)\]\]></update>', re.DOTALL)
+_UPDATE = re.compile(r'<update id="([^"]+)">\s*<!\[CDATA\[(.*?)\]\]>\s*</update>', re.DOTALL)
 _EVAL = re.compile(r"<eval><!\[CDATA\[(.*?)\]\]></eval>", re.DOTALL)
 _REDIRECT = re.compile(r'<redirect url="([^"]+)"')
 _PRESSED_NEXT = re.compile(r"PF\('(\w+)'\)\.getJQ\(\)\.click\(\)")
@@ -49,6 +49,7 @@ _MENU_ID = re.compile(r"'menuForm:mainMenu_menuid'\s*:\s*'([^']+)'")
 class PageKind(Enum):
     LOGIN = "login"
     LOGIN_REJECTED = "login_rejected"
+    EXPIRED = "expired"
     PORTAL = "portal"
     UNKNOWN = "unknown"
 
@@ -74,6 +75,9 @@ def classify(html: str, *, after_login: bool) -> PageKind:
     page = _parse(html)
     if page.select_one("form#headerForm input[name=rx-token]"):
         return PageKind.PORTAL
+    notice = page.select_one("div.infoNmlMsgArea p.innerInfo")
+    if notice and "自動的にログアウトされました" in notice.get_text():
+        return PageKind.EXPIRED
     if not page.select_one("form#loginForm"):
         return PageKind.UNKNOWN
     messages = page.select("span.ui-messages-error-detail")

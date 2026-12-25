@@ -509,6 +509,7 @@ async def _receive_attachment(visit: _Visit, html: str) -> None:
 
 async def _expired_step(visit: _Visit) -> None:
     visit.recorder.describe = True
+    unrecognized: list[str] = []
 
     async def discarded(name: str, request: Callable[[CallContext], Awaitable[str]]) -> None:
         visit.recorder.discard_session = True
@@ -523,6 +524,8 @@ async def _expired_step(visit: _Visit) -> None:
         finally:
             visit.recorder.discard_session = False
         visit.summary.append(f"{name} request: {outcome}")
+        if outcome != "recognized as expired":
+            unrecognized.append(name)
 
     async def open_list() -> str:
         visit.recorder.describe = False
@@ -536,6 +539,8 @@ async def _expired_step(visit: _Visit) -> None:
     await discarded("page", lambda call: visit.session.submit("headerForm", top, call))
     html = await open_list()
     await discarded("script", lambda call: visit.session.update(html, open_all_tab(html), call))
+    if unrecognized:
+        raise ProbeProblemError("the expired session was not recognized")
 
 
 STEPS: Mapping[str, Callable[[_Visit], Awaitable[None]]] = {

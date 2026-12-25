@@ -113,6 +113,8 @@ class FakePortal:
         if request.url.path == _LOGIN_PATH and request.method == "POST":
             return self._log_in(fields)
         session = self._sessions.get(_cookie(request))
+        if session is None and _cookie(request):
+            return expired_answer(partial=request.headers.get("faces-request") == "partial/ajax")
         if session is None or fields.get("rx-token") != str(session.token):
             return self._login_page()
         if request.method != "POST" or request.url.path != session.path:
@@ -357,6 +359,33 @@ class FakePortal:
     def _next(self) -> int:
         self._counter += 1
         return self._counter
+
+
+def expired_answer(*, partial: bool) -> httpx2.Response:
+    """The answer to a session that the portal no longer knows, as recorded from the real one."""
+    notice = f"""<html><head><title>Error Page</title></head><body>
+<form action="{_LOGIN_PATH}" method="post"><div id="funcContent" class="infoNmlMsgArea">
+<div class="informationMain"><p class="innerInfo"><i class="iconWarningInfo"></i>
+長時間操作が行われなかったため、自動的にログアウトされました。<br />
+ログイン画面より再度ログイン認証を行ってください。
+</p></div><button type="submit"><span class="ui-button-text">ログイン</span></button>
+</div></form></body></html>"""
+    if not partial:
+        return httpx2.Response(200, html=f"<!DOCTYPE html>\n<!-- marker -->\n{notice}")
+    text = f"""<!-- marker -->
+<partial-response id="j_id1">
+    <changes>
+        <update id="javax.faces.ViewRoot">
+            <![CDATA[
+            {notice}
+            ]]>
+        </update>
+        <update id="j_id1:javax.faces.ViewState:0">
+            <![CDATA[-0:0]]>
+        </update>
+    </changes>
+</partial-response>"""
+    return httpx2.Response(200, text=text, headers={"content-type": "text/html"})
 
 
 def survey_reminder(extra: str = "") -> str:
