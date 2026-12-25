@@ -129,7 +129,8 @@ tests/
 ├── pages/             # Hand-made HTML with invented text; never real pages
 └── test_<module>.py   # One per module, plus test_end_to_end.py
 tools/
-└── portal_probe.py    # Portal Verification Gate; run by the Student, not shipped in the image
+├── portal_probe.py    # Portal Verification Gate; run by the Student, not shipped in the image
+└── dummy_archive.py   # Invented notices for client checks (6.4); piped into the container
 Dockerfile
 docker-compose.yml
 .env.example           # Non-secret settings, with a placeholder portal address

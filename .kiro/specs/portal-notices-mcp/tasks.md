@@ -266,7 +266,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when the results are recorded in `research.md`
   - _Blocked: Student action_
   - _Requirements: 5.2, 10.1, 10.5, 10.6, 10.7_
-- [ ] 6.4 Prepare an archive with dummy notices for client checks
+- [x] 6.4 Prepare an archive with dummy notices for client checks
   - Create invented notices with PDF files of several sizes that can be served without any portal access
   - Done when the server started with this archive returns the dummy files while no portal is reachable
   - _Boundary: Probe_

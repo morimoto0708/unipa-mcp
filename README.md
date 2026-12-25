@@ -131,6 +131,44 @@ claude mcp add --transport http notices https://notices.example/mcp \
 
 Everybody who has the token can read your notices. To replace it, delete `secrets/mcp_token`, repeat the `openssl` and the `chmod` command of step 1, run `docker compose up -d --force-recreate`, and remove the connector and add it again, because Claude does not let you change the sign-in of an existing one.
 
+## Check with invented notices
+
+This checks the container and the connection of a client without the portal, and needs no credentials for it. A project name of its own keeps the invented notices apart from your real archive. Run all of it in one shell in the directory of the project:
+
+```sh
+export COMPOSE_PROJECT_NAME=notices-check HOST_ADDRESS= HOST_PORT=8766 ARCHIVE_PATH=
+export PORTAL_BASE_URL=https://portal.invalid/uprx/ SECRETS_DIR="$HOME/notices-check-secrets"
+install -d -m 0700 "$SECRETS_DIR"
+rm -f "$SECRETS_DIR"/{portal_user_id,portal_password,mcp_token}
+echo nobody > "$SECRETS_DIR/portal_user_id"
+echo nothing > "$SECRETS_DIR/portal_password"
+openssl rand -hex 32 > "$SECRETS_DIR/mcp_token"
+chmod 0444 "$SECRETS_DIR"/*
+docker compose build
+docker compose run --rm -T --entrypoint python notices-mcp - /data < tools/dummy_archive.py
+docker compose up -d
+```
+
+The second to last command prints a word for each attachment. Keep the words to yourself: a client that can name them has read the files. Then connect it to port 8766 with the new token, for example Claude Code on the same machine:
+
+```sh
+claude mcp add --transport http notices-check http://127.0.0.1:8766/mcp \
+  --header "Authorization: Bearer $(cat "$SECRETS_DIR/mcp_token")"
+```
+
+`list_notices` cannot reach a portal, so it reports `stale` and shows the invented notices. The largest attachment is over the default of `MAX_BINARY_BYTES`: it is refused as binary content, and available only as base64 in many parts.
+
+At the end, in the same shell, remove the connection, the container, and the invented notices:
+
+```sh
+claude mcp remove notices-check
+docker compose down --volumes
+rm -f "$SECRETS_DIR"/{portal_user_id,portal_password,mcp_token} && rmdir "$SECRETS_DIR"
+unset COMPOSE_PROJECT_NAME HOST_ADDRESS HOST_PORT ARCHIVE_PATH PORTAL_BASE_URL SECRETS_DIR
+```
+
+`--volumes` deletes the archive of the project that is named in the first line above. In a shell without these variables it would delete your real archive.
+
 ## Operation
 
 ### What the archive holds

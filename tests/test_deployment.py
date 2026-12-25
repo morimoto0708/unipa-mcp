@@ -61,6 +61,21 @@ def test_the_container_is_not_killed_before_the_server_has_stopped() -> None:
     assert GRACE_SECONDS + FINISH_SECONDS <= 70
 
 
+def test_a_check_with_invented_notices_does_not_touch_the_real_archive() -> None:
+    readme = (ROOT / "README.md").read_text()
+    section = readme.partition("## Check with invented notices")[2].partition("\n## ")[0]
+    exports = " ".join(re.findall(r"^export (.+)$", section, re.MULTILINE))
+    variables = dict(re.findall(r"(\w+)=(\S*)", exports))
+    config = compose(**variables | {"SECRETS_DIR": "/check"})
+    real = compose(ARCHIVE_PATH="/srv/notices")
+    assert config["name"] != real["name"]
+    assert config["volumes"]["archive"]["name"] == "notices-check_archive"
+    [service] = config["services"].values()
+    assert [volume["type"] for volume in service["volumes"]] == ["volume"]
+    assert service["ports"][0]["published"] == "8766"
+    assert service["environment"]["PORTAL_BASE_URL"] == "https://portal.invalid/uprx/"
+
+
 def test_the_archive_is_on_a_volume_that_can_be_moved() -> None:
     [service] = compose()["services"].values()
     [volume] = service["volumes"]
