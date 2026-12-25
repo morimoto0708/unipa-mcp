@@ -231,7 +231,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when the server starts from the command line, and clearing the stop lets a running server log in on its next call
   - _Boundary: Main command_
   - _Requirements: 1.9, 10.3_
-- [ ] 5.5 Create the container image and the Compose configuration
+- [x] 5.5 Create the container image and the Compose configuration
   - Build for ARM64 and x86-64 from the lock file, run without administrator rights on a read-only file system, and leave out tests and the probe
   - Publish on the host's loopback address only, pass secrets as files, and keep the archive on a volume whose location can be changed
   - Done when the Compose configuration validates and the build definition contains no secret and no development file

@@ -1,0 +1,21 @@
+FROM python:3.14-slim-trixie AS build
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+WORKDIR /app
+# The dependencies come first, so that a change of the program does not install them again.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
+COPY README.md ./
+COPY src ./src
+RUN uv sync --locked --no-dev --no-editable
+
+FROM python:3.14-slim-trixie
+COPY --from=build /app/.venv /app/.venv
+# A new named volume takes over the owner and the mode of this directory.
+RUN install -d -m 0700 -o 10001 -g 10001 /data
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+EXPOSE 8000
+ENTRYPOINT ["python", "-m", "notices_mcp"]
+# Inside the container every address is fine; compose.yaml publishes the port on the host only.
+CMD ["serve", "--host", "0.0.0.0"]
