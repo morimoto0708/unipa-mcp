@@ -14,6 +14,8 @@ from notices_mcp.models import (
     NoticeDetail,
     PageStructureError,
     PortalList,
+    PortalUnavailable,
+    SessionExpired,
     UnreadNotRestored,
     UnreadProtected,
 )
@@ -57,6 +59,7 @@ class NoticeBoard:
         self._current: Sequence[ListEntry] = ()  # what the open page shows
         self._outdated = False  # whether read states may differ from the open page
         self._files: Sequence[AttachmentLink] = ()  # of the open notice
+        self._gone = False  # whether the portal has left the page that `_html` holds
 
     async def fetch_list(self, call: CallContext) -> PortalList:
         found = await self._load_list(call)
@@ -67,6 +70,7 @@ class NoticeBoard:
         """Read a notice of the list. An unread one becomes read, also if this fails."""
         if entry.unread and self.unread_mode is UnreadMode.UNAVAILABLE:
             raise UnreadProtected("there is no way to keep the notice unread")
+        self._check_page()
         target = self._locate(entry)
         self._outdated = True
         self._files = ()
@@ -87,15 +91,20 @@ class NoticeBoard:
     async def download(
         self, item: AttachmentLink, call: CallContext
     ) -> AsyncGenerator[DownloadStream]:
-        """Receive a file of the open notice."""
+        """Receive a file of the open notice. After a failure it must be opened again."""
+        self._check_page()
         if item not in self._files:
             raise ValueError("the file does not belong to the open notice")
         position = self._files.index(item)
-        # The links hold outdated tokens as soon as another file was prepared.
-        await self._update(attachments(self._html)[position].prepare_fields, call)
-        fields = attachments(self._html)[position].download_fields
-        async with self._session.download(DownloadRequest(FILES_FORM, fields), call) as stream:
-            yield stream
+        try:
+            # The links hold outdated tokens as soon as another file was prepared.
+            await self._update(attachments(self._html)[position].prepare_fields, call)
+            fields = attachments(self._html)[position].download_fields
+            async with self._session.download(DownloadRequest(FILES_FORM, fields), call) as stream:
+                yield stream
+        except PortalUnavailable:
+            self._gone = True
+            raise
 
     async def restore_unread(self, entry: ListEntry, call: CallContext) -> None:
         """Mark a notice as unread again. `entry` tells its state from before it was opened."""
@@ -126,8 +135,12 @@ class NoticeBoard:
                 await self._update(fields, call)
         found = parse_list(self._html)
         self._current = found.entries
-        self._outdated = False
+        self._outdated = self._gone = False
         return found
+
+    def _check_page(self) -> None:
+        if self._gone:
+            raise SessionExpired("the portal has left the page of the notice")
 
     async def _update(self, fields: Mapping[str, str], call: CallContext) -> None:
         self._html = await self._session.update(self._html, fields, call)

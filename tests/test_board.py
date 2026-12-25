@@ -12,6 +12,7 @@ from notices_mcp.models import (
     IdentityUnconfirmed,
     ListEntry,
     PortalUnavailable,
+    SessionExpired,
     UnreadNotRestored,
     UnreadProtected,
 )
@@ -275,5 +276,36 @@ def test_nothing_can_be_opened_without_a_list() -> None:
         [entry] = (await NoticeBoard(bench.session).fetch_list(call)).entries
         with pytest.raises(ValueError, match="list"):
             await NoticeBoard(bench.session).open(entry, call)
+
+    run(Bench(portal), scenario)
+
+
+def test_after_a_failed_file_the_notice_must_be_opened_from_a_new_list() -> None:
+    portal = FakePortal([FakeNotice("a", unread=False, attachments={"x": b"1", "y": b"22"})])
+
+    def send_a_page_instead(request: httpx2.Request) -> None:
+        if b"appendList%3A0%3Aj_idt532" in request.content:
+            portal.before_answer = None
+            for session in portal._sessions.values():  # pyright: ignore[reportPrivateUsage]
+                session.prepared = ""
+
+    async def scenario(bench: Bench) -> None:
+        board, call = NoticeBoard(bench.session), bench.call()
+        [entry] = (await board.fetch_list(call)).entries
+        x, y = (await board.open(entry, call)).attachments
+        portal.before_answer = send_a_page_instead
+        with pytest.raises(PortalUnavailable):
+            async with board.download(x, call):
+                pass
+        sent = len(portal.requests)
+        with pytest.raises(SessionExpired):
+            async with board.download(y, call):
+                pass
+        with pytest.raises(SessionExpired):
+            await board.open(entry, call)
+        assert len(portal.requests) == sent  # the old page is of no use, so nothing is sent
+        [entry] = (await board.fetch_list(call)).entries
+        assert await read(board, entry, call) == [b"1", b"22"]
+        assert portal.login_attempts == 1
 
     run(Bench(portal), scenario)
