@@ -191,6 +191,8 @@ class JournalEntry:
 
     notice_id: str
     list_key: str
+    position: int  # among the entries of the list with this key
+    total: int  # how many of them there were
     opened_at: datetime
 
 

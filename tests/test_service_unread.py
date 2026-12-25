@@ -267,10 +267,26 @@ def test_nothing_is_sent_at_startup_if_nothing_is_left(tmp_path: Path) -> None:
     assert portal.requests == []
 
 
-def test_after_a_crash_like_notices_are_left_alone_if_nobody_can_tell(tmp_path: Path) -> None:
+def test_after_a_crash_only_the_opened_one_of_like_notices_is_restored(tmp_path: Path) -> None:
     portal, clock = FakePortal(), FakeClock()
-    portal.notices = [FakeNotice("t", attachments=FILE), FakeNotice("t", unread=False)]
+    portal.notices = [FakeNotice("t", attachments=FILE), FakeNotice("t")]
     kill_while_open(tmp_path, portal, clock)
+    portal.notices[1].unread = False  # the Student reads the other one meanwhile
+
+    async def scenario(desk: Desk) -> None:
+        assert (await desk.service.list_notices(ListQuery())).failures == ()
+        assert unread(portal) == [True, False]
+        assert desk.archive.journal() == []
+
+    Desk(tmp_path, portal, clock=clock).run(scenario)
+    assert toggled(portal) == ["funcForm:unread:0"]
+
+
+def test_after_a_crash_nothing_changes_if_like_notices_came_or_went(tmp_path: Path) -> None:
+    portal, clock = FakePortal(), FakeClock()
+    portal.notices = [FakeNotice("t", attachments=FILE), FakeNotice("t")]
+    kill_while_open(tmp_path, portal, clock)
+    portal.notices.insert(0, FakeNotice("t"))
 
     async def scenario(desk: Desk) -> None:
         await at_startup(desk)
@@ -278,11 +294,10 @@ def test_after_a_crash_like_notices_are_left_alone_if_nobody_can_tell(tmp_path: 
         [failure] = (await desk.service.list_notices(ListQuery())).failures
         assert failure.code is NOT_RESTORED
         assert "same title" in failure.message
-        assert unread(portal) == [False, False]
-        # The Student marks the right one. The other one, which they have read, stays as it is.
-        portal.notices[0].unread = True
+        # It is reported once, and later calls do not touch what the Student reads.
+        portal.notices[2].unread = False
         assert (await desk.service.list_notices(ListQuery())).failures == ()
-        assert unread(portal) == [True, False]
+        assert unread(portal) == [True, False, False]
 
     Desk(tmp_path, portal, clock=clock).run(scenario)
     assert toggled(portal) == []

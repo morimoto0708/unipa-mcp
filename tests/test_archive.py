@@ -161,8 +161,8 @@ def test_state_requests_and_journal_survive_reopening(tmp_path: Path, clock: Fak
         archive.set("other", "2")
         archive.set("other", None)
         archive.log_request(clock.now())
-        archive.journal_add(known.id, known.list_key)
-        archive.journal_add("p-provisional", list_key(entry("b")))
+        archive.journal_add(known.id, known.list_key, 0, 1)
+        archive.journal_add("p-provisional", list_key(entry("b")), 1, 3)
         opened_at = clock.now()
     clock.elapsed += 30
     with Archive(tmp_path, clock) as archive:
@@ -174,8 +174,9 @@ def test_state_requests_and_journal_survive_reopening(tmp_path: Path, clock: Fak
             (known.id, known.list_key),
             ("p-provisional", list_key(entry("b"))),
         ]
-        archive.journal_add(known.id, known.list_key)  # opened again before it was confirmed
+        archive.journal_add(known.id, known.list_key, 0, 1)  # opened again before it was confirmed
         assert archive.journal()[0].opened_at == opened_at
+        assert [(e.position, e.total) for e in archive.journal()] == [(0, 1), (1, 3)]
         archive.journal_remove(known.id)
         assert [e.notice_id for e in archive.journal()] == ["p-provisional"]
 

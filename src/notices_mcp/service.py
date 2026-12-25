@@ -345,8 +345,7 @@ class _Opened:
     """A notice that was unread and has to become so again."""
 
     reported_as: str
-    key: str
-    place: _Place | None  # unknown after a restart
+    place: _Place
 
 
 class NoticeService:
@@ -375,7 +374,9 @@ class NoticeService:
         self._write_failed = False
         self._pace = 0.0  # seconds per request, as measured with the latest list
         self._opened = {  # a copy of the journal, in case it cannot be written
-            left.notice_id: _Opened(left.notice_id, left.list_key, None)
+            left.notice_id: _Opened(
+                left.notice_id, _Place(left.list_key, left.position, left.total)
+            )
             for left in archive.journal()
         }
         self._given_up: list[_Opened] = []  # not reported yet
@@ -914,9 +915,9 @@ class NoticeService:
 
     def _note_opening(self, item: _Posted, reported_as: str) -> None:
         """Remember that a notice was unread, so that it becomes so again even after a crash."""
-        self._opened.setdefault(item.id, _Opened(reported_as, item.place.key, item.place))
+        self._opened.setdefault(item.id, _Opened(reported_as, item.place))
         with self._writing():
-            self._archive.journal_add(item.id, item.place.key)
+            self._archive.journal_add(item.id, *item.place)
 
     async def _restore_at_startup(self) -> None:
         call = self._new_call()
@@ -964,18 +965,16 @@ class NoticeService:
                 self._archive.journal_remove(notice_id)
         return listing
 
-    def _still_read(self, opened: _Opened, listing: _Listing) -> list[_Posted] | None:
+    @staticmethod
+    def _still_read(opened: _Opened, listing: _Listing) -> list[_Posted] | None:
         """The entries that must become unread for an opened notice, or None if that is unclear."""
-        like = [item for item in listing.posted if item.place.key == opened.key]
+        like = [item for item in listing.posted if item.place.key == opened.place.key]
         read = [item for item in like if not item.entry.unread]
         if any(item.place == opened.place for item in like):
             return [item for item in read if item.place == opened.place]
-        if not like and not listing.complete:
-            return None
-        # Its place is unknown. All that are read can only be meant if no more of them are read
-        # than were opened here; the Student may have read the others.
-        opened_here = sum(other.key == opened.key for other in self._opened.values())
-        return read if len(read) <= opened_here else None
+        # Like notices came or went, so its place no longer tells which one it is, and the Student
+        # may have read the others.
+        return [] if listing.complete and not read else None
 
     def _not_restored(self) -> tuple[Failure, ...]:
         """Report the notices that may be marked as read by mistake."""

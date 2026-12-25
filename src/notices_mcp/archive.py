@@ -91,6 +91,8 @@ CREATE INDEX attachments_by_version ON attachments (notice_id, version);
 CREATE TABLE restore_journal (
     notice_id TEXT PRIMARY KEY,
     list_key TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    total INTEGER NOT NULL,
     opened_at TEXT NOT NULL
 ) STRICT;
 CREATE TABLE portal_requests (sent_at TEXT NOT NULL) STRICT;
@@ -594,19 +596,26 @@ class Archive:
 
     # --- Notices that must become unread again -----------------------------------------------
 
-    def journal_add(self, notice_id: str, list_key: str) -> None:
-        """Note that an unread notice is about to be opened. A provisional identifier is fine."""
+    def journal_add(self, notice_id: str, list_key: str, position: int, total: int) -> None:
+        """Note that an unread notice is about to be opened. A provisional identifier is fine.
+
+        `position` and `total` tell it apart from others of the list with the same key.
+        """
         with self._transaction():
             self._db.execute(
-                "INSERT OR IGNORE INTO restore_journal VALUES (?, ?, ?)",
-                (notice_id, list_key, _text(self._clock.now())),
+                "INSERT OR IGNORE INTO restore_journal VALUES (?, ?, ?, ?, ?)",
+                (notice_id, list_key, position, total, _text(self._clock.now())),
             )
 
     def journal(self) -> list[JournalEntry]:
         rows = self._db.execute("SELECT * FROM restore_journal ORDER BY rowid")
         return [
             JournalEntry(
-                row["notice_id"], row["list_key"], datetime.fromisoformat(row["opened_at"])
+                notice_id=row["notice_id"],
+                list_key=row["list_key"],
+                position=row["position"],
+                total=row["total"],
+                opened_at=datetime.fromisoformat(row["opened_at"]),
             )
             for row in rows
         ]

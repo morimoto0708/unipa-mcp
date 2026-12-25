@@ -203,7 +203,7 @@ Key decisions:
 - **Restore is never skipped.** The portal work runs in a task owned by the server, not by the request, so a cancelled call or a disconnect does not stop it before restoration. It is still bounded by the call's deadline.
 - **Restore journal.** An entry is written before opening an unread notice and removed after the state is confirmed. Leftover entries are handled at startup, which covers a crash because the container restarts by itself, and first in every later portal call. This is the only portal access that no tool call asked for, and it obeys the same limits.
 - **One restoration for the whole call.** All opened notices are restored together at the end, from one fresh list, because each fresh list costs up to four requests. The list is then fetched once more to confirm them. A notice that is not unread again is reported as `unread_not_restored`, also by `list_notices`.
-- **Like notices after a crash.** The journal holds only the list key. If more notices with that key are read than were opened here, nobody can tell which one the Student has read. Then nothing is changed, the notice is reported once, and the entry is removed.
+- **Like notices after a crash.** The journal holds the list key, the position among the entries with that key, and their number. If the number is the same after the restart, exactly the opened notice is restored. If like notices came or went, nobody can tell which one it was. Then nothing is changed, the notice is reported once, and the entry is removed. If one left and another came, so that the number is the same, the wrong one could be restored; this is accepted as very unlikely.
 - **Reserve.** Before each opening or download, `NoticeService` checks that enough of the hourly limit and of the time remains for restoration and confirmation. If not, it starts nothing new. The reserve is two lists of four requests and one request per opened notice, and in time also a new login, because a download that is cut off loses the session. Seconds per request are measured with the list of the same call. Notices that were read before need no reserve.
 - With `UNAVAILABLE`, unread notices are not opened.
 - `get_attachment` for an attachment that is not archived uses this same flow, because it has to open the notice.
@@ -459,7 +459,7 @@ class Archive:
     async def spool(self, attachment_id: str, stream: ByteStream) -> ContentHandle: ...
     def open_content(self, attachment_id: str) -> ContentHandle | None: ...
     def capacity(self) -> CapacityStatus: ...
-    def journal_add(self, notice_id: str, list_key: str) -> None: ...
+    def journal_add(self, notice_id: str, list_key: str, position: int, total: int) -> None: ...
     def journal(self) -> list[JournalEntry]: ...
     def journal_remove(self, notice_id: str) -> None: ...
     # also implements StateStore
@@ -560,7 +560,7 @@ erDiagram
 | `notices` | `id` PK (`n-` and 12 random hex digits), `list_key` (indexed, not unique), `title`, `posted_on`, `attention`, `unread`, `posting_status`, `first_seen_at`, `last_seen_at` |
 | `versions` | PK (`notice_id`, `number`), `complete`, `text_hash`, `title`, `body_text`, `body_html`, `sender`, `category`, `period_start`, `period_end`, `fetched_at`, `confirmed_at` |
 | `attachments` | `id` PK, `notice_id` and `version` FK, `position`, `file_name`, `media_type`, `size`, `displayed_size`, `sha256` (null if not archived), `status` |
-| `restore_journal` | `notice_id` PK, `list_key`, `opened_at` |
+| `restore_journal` | `notice_id` PK, `list_key`, `position`, `total`, `opened_at` |
 | `portal_requests` | `sent_at` (rows older than one hour are removed) |
 | `state` | `key` PK, `value`: `login_stop`, `last_complete_list_at` |
 
