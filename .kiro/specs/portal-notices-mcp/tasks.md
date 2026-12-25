@@ -13,7 +13,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Exclude secret files, local settings, probe output, and archive data from version control and from the container build context
   - Done when tests, lint, and type check each run with one command and pass on an empty package, and a file placed in the secrets directory is not listed by `git status`
   - _Requirements: 10.4_
-- [ ] 1.2 Define the shared domain types, error codes, and the contract for persisted state
+- [x] 1.2 Define the shared domain types, error codes, and the contract for persisted state
   - Cover notices, versions, attachments, list entries, match results, alerts, failures, deadlines, and call context as immutable types
   - Include the state contract that the pacer and the session use, with an in-memory version for tests
   - Done when strict type checking passes and every error code in the design exists exactly once
