@@ -419,7 +419,7 @@ def test_at_the_limit_nothing_more_is_kept_and_everything_kept_is_readable(
         archive.set("login_stop", "1")  # the shared state is still written
         check(archive, clock, entry("a"), entry("c"))
         assert len(archive.records()) == 3
-    assert not list((tmp_path / "staging").iterdir())
+    assert not list((tmp_path / "cache").iterdir())
     with limited(tmp_path, clock, archive_bytes=DATABASE * 3) as archive:
         assert archive.capacity().stopped is False
         assert isinstance(put(archive, b"y" * DATABASE), StoredBlob)
@@ -533,8 +533,8 @@ def test_an_archived_file_is_preferred_to_a_temporary_copy(
 def test_only_the_owner_can_read_the_archive(tmp_path: Path, clock: FakeClock) -> None:
     directory = tmp_path / "data"
     directory.mkdir(mode=0o755)
-    (directory / "staging").mkdir()
-    (directory / "staging" / "left over").write_text("x")
+    (directory / "cache").mkdir()
+    (directory / "cache" / "left over").write_text("x")
     with Archive(directory, clock) as archive:
         check(archive, clock, entry())
         sha256 = store(archive, b"x").sha256
@@ -546,7 +546,7 @@ def test_only_the_owner_can_read_the_archive(tmp_path: Path, clock: FakeClock) -
             "blobs",
             sha256[:2],
             sha256,
-            "staging",
+            "cache",
         }
         for path in paths:
             mode = stat.S_IMODE(path.stat().st_mode)

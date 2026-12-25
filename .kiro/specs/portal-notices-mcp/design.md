@@ -466,7 +466,7 @@ class Archive:
 ```
 - **Settling**: after an ambiguous entry was fetched, `settle` records which notice it is, or registers a new one. It counts as posted only if no other entry of the list shares its key. Otherwise it stays `unconfirmed`, because once one of several like notices leaves the portal, nothing tells which one is left (6.9).
 - A failed write changes nothing and raises `ArchiveError`, which quotes no content. A journal entry may have a provisional identifier, so it does not refer to `notices`.
-- **Files before rows**: a blob is written to `staging/`, flushed, and renamed to its hash. The version and attachment rows are then committed in one transaction. `staging/` is emptied at startup.
+- **Files before rows**: a blob is written to `cache/`, flushed, and renamed to its hash. The version and attachment rows are then committed in one transaction. `cache/` is emptied at startup.
 - **Capacity**: usage is the size of the database and all blobs. An item that would pass `ARCHIVE_LIMIT_MB`, or leave less than 50 MB free on the disk, is not archived, and archiving stops. The 50 MB keep the catalog, journal, and login state writable. A stop caused by the limit is re-evaluated at startup, and one caused by the disk at every call.
 - An unchanged notice keeps its version and the identifiers of its attachments, also if the fetched ones got new identifiers. While archiving is stopped, the time of confirmation is still updated.
 - **Not archived**: attachments have the status `archived`, `too_large`, `capacity`, or `failed`. When such an attachment is fetched later and archiving is possible again, it is archived then.
@@ -564,7 +564,7 @@ erDiagram
 | `portal_requests` | `sent_at` (rows older than one hour are removed) |
 | `state` | `key` PK, `value`: `login_stop`, `last_complete_list_at` |
 
-- Files: `archive.db`, `blobs/<first 2 hex digits>/<sha256>`, `staging/`. Directories have mode 0700 and files 0600.
+- Files: `archive.db`, `blobs/<first 2 hex digits>/<sha256>`, `cache/`. Directories have mode 0700 and files 0600.
 - A notice is *archived* if it has a complete version. Only incomplete versions are ever deleted; complete versions and blobs never are.
 - `body_html` is kept because a conversion error could not be repaired after the notice has left the portal. It is never returned.
 - The schema version is in `PRAGMA user_version`. The server refuses to start on a newer version than it knows.

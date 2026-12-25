@@ -186,7 +186,7 @@ class Archive:
         self._limits = limits or Limits()
         self._free_space = free_space or (lambda: shutil.disk_usage(directory).free)
         self._blobs = directory / "blobs"
-        self._staging = directory / "staging"
+        self._cache = directory / "cache"
         with suppress(PermissionError):  # a mounted directory may belong to somebody else
             directory.chmod(0o700)
         self._database = directory / "archive.db"
@@ -197,8 +197,8 @@ class Archive:
         except BaseException:
             self._db.close()
             raise
-        shutil.rmtree(self._staging, ignore_errors=True)
-        for path in (self._blobs, self._staging):
+        shutil.rmtree(self._cache, ignore_errors=True)
+        for path in (self._blobs, self._cache):
             path.mkdir(mode=0o700, exist_ok=True)
         self._stored_bytes = sum(path.stat().st_size for path in self._blobs.glob("*/*"))
         self._limit_reached = self._usage() >= self._limits.archive_bytes
@@ -488,7 +488,7 @@ class Archive:
 
         It appears under its hash only when it is whole and on the disk.
         """
-        staged = self._staging / secrets.token_hex(8)
+        staged = self._cache / secrets.token_hex(8)
         try:
             sha256, size = await _receive(stream, staged, self._check_file)
             target = self._blob(sha256)

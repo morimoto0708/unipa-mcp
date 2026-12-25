@@ -288,7 +288,7 @@ The name and address of the university stay in git-ignored files. They must not 
 - A file must be prepared by a partial request before it is downloaded; `pages.attachments` has the fields for both. Without the first one the portal sends a page.
 - An expired session is `PageKind.EXPIRED`, a small page without a login form; partial answers may have spaces around `CDATA`.
 - The portal announces no file sizes in its headers; count bytes while receiving, and use `displayed_size` before that.
-- Opening `Archive` empties `staging/`, so only one process may open it; `clear-login-stop` (5.4) must not run it beside a running server without care for that.
+- Opening `Archive` empties `cache/`, so only one process may open it; `clear-login-stop` (5.4) must not run it beside a running server without care for that.
 - After fetching an ambiguous notice, call `Archive.settle`; `alone` is false while another entry of the list has the same key.
 - `NoticeBoard.open` marks an unread notice as read even if it raises; always call `restore_unread` afterwards, and for `IdentityMismatch` also for its `affected` entries.
 - After a file could not be downloaded, the portal has left the page of the notice: `NoticeBoard` raises `SessionExpired` until `fetch_list` is called again.

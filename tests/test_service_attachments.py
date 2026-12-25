@@ -362,7 +362,7 @@ def test_alerts_tell_what_the_administrator_has_to_do(tmp_path: Path) -> None:
         assert survey.code is AlertCode.SURVEY_REMINDER
         assert "Student" in survey.message
 
-        (tmp_path / "staging").rmdir()
+        (tmp_path / "cache").rmdir()
         desk.archive._db.execute("PRAGMA query_only = ON")  # pyright: ignore[reportPrivateUsage]
         await files_of(desk, a)
         portal.password = "another"

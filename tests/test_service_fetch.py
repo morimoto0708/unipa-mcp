@@ -361,7 +361,7 @@ def test_what_cannot_be_archived_is_returned_all_the_same(tmp_path: Path) -> Non
 
     async def scenario(desk: Desk) -> None:
         [a] = await listed(desk)
-        (tmp_path / "staging").rmdir()
+        (tmp_path / "cache").rmdir()
         desk.archive._db.execute("PRAGMA query_only = ON")  # pyright: ignore[reportPrivateUsage]
         result = await desk.service.get_notices(NoticeQuery((a,)))
         [notice] = result.notices
