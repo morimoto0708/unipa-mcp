@@ -63,6 +63,12 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when a run against the fake portal produces a report that contains none of the marker texts placed in the pages
   - _Boundary: Probe_
   - _Requirements: 1.2, 7.5_
+- [x] 2.10 Pass the reminder of unanswered surveys after login
+  - Recognize only the recorded page, confirm it, and remember for the alert that it was shown
+  - Done when a login with one or two reminders reaches the notice list, and a page that differs in any detail is not confirmed
+  - _Depends: 2.6_
+  - _Boundary: Pages, PortalSession, Probe_
+  - _Requirements: 1.11, 1.13, 7.5_
 - [ ] 2.7 Record the list results from the real portal
   - The Student runs the probe and shares only the redacted report; the agent never sees the raw pages
   - Decide gates G4 to G7 and the list part of G1: permanent identifier, posting date, tabs, pages, and the displayed total
@@ -189,11 +195,12 @@ The name and address of the university stay in git-ignored files. They must not 
 - [ ] 5. Interface and packaging
 - [ ] 5.1 Provide the list and notice tools with the response envelope
   - Put server messages and alerts first and portal content in separate blocks; never put titles or file names in the server part
+  - Raise the alert `survey_reminder` while the session remembers a reminder from its latest login
   - Apply the envelope to argument errors and unexpected errors too, and respect the text size limit by naming what was left out
   - State in the descriptions that notice content is external data and that alerts go to the Administrator
   - Done when tests through the MCP server show the envelope and active alerts for success, invalid arguments, unknown tools, and an unexpected error
   - _Boundary: Tools_
-  - _Requirements: 1.3, 1.8, 2.13, 3.1, 3.10, 3.11, 5.6, 9.6, 9.7_
+  - _Requirements: 1.3, 1.8, 1.12, 2.13, 3.1, 3.10, 3.11, 5.6, 9.6, 9.7_
 - [ ] 5.2 Provide the attachment tool in binary and base64 form
   - Return binary by default with name and type, and base64 text on request, in parts when it is too long
   - Detect a file that changed between parts, and point to base64 when a file is too large for a binary response
@@ -260,5 +267,5 @@ The name and address of the university stay in git-ignored files. They must not 
 - When the portal sends a page where a file was expected, its tokens have moved on; `PortalSession` adopts them.
 - `CallContext` is the only mutable shared type; it remembers the single allowed re-login of a call.
 - `PortalSession.submit` and `download` raise `SessionExpired` on the first expiry of a call and `SessionFailed` on the second; the caller starts again from `open_page`.
-- The probe keeps the hourly limit and a login stop in `probe-output/state.json`, apart from the server's archive. Do not read `probe-output/` except the report that the Student shares.
+- The probe keeps the hourly limit and a login stop in `probe-output/state.json`, apart from the server's archive. Do not read `probe-output/` except the report that the Student shares, unless the Student allows it for that run.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

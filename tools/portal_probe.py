@@ -3,6 +3,8 @@
 The Student runs this on their own machine. Raw pages stay in the output directory. The report
 keeps tags, identifiers, and the shape of texts; only the report may be shared.
 
+Like the server, the probe confirms the reminder of unanswered surveys if it appears after login.
+
     uv run python tools/portal_probe.py list
 """
 
@@ -43,6 +45,7 @@ UI_WORDS = frozenset({
     "既読", "重要", "注目", "フラグ", "個人", "個人宛", "個別",
     "呼出", "呼び出し", "お知らせ", "検索", "次へ", "前へ", "次",
     "前", "最初", "最後", "件", "もっと見る", "閉じる", "戻る",
+    "未回答アラート", "確定",
     "ログイン", "ログアウト", "未読にする", "既読にする", "ダウンロード", "一括ダウンロード",
 })
 # fmt: on

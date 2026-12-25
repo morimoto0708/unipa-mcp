@@ -67,6 +67,14 @@ def test_a_session_id_in_a_path_is_not_shown() -> None:
     assert "marker" not in lines
 
 
+def test_the_probe_passes_a_survey_reminder(tmp_path: Path) -> None:
+    portal = FakePortal(NOTICES)
+    portal.survey_reminders = 1
+    result = run(portal, tmp_path / "out")
+    assert result.problem is None
+    assert "marker" not in result.report.read_text()
+
+
 def test_no_notice_is_opened_or_changed(tmp_path: Path) -> None:
     portal = FakePortal([FakeNotice("a", unread=True), FakeNotice("b", unread=False)])
     run(portal, tmp_path / "out")

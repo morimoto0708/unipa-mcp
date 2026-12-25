@@ -41,7 +41,7 @@ Terms used in this document:
 
 ## Boundary Context
 - **In scope**: login and session handling for the target portal; the list, bodies, and attachments of all notices, including those addressed to the Student; a persistent archive with versions; update detection; preserving the unread state; portal access limits; access control for the MCP endpoint; deployment files and instructions.
-- **Out of scope**: deciding what is new or important, the morning trigger, and reporting to the Student; any write operation on the portal other than restoring the unread state; timetable, assignments, syllabus, and grades; other universities; multiple users; login through the university identity provider; full-text search of bodies; recovering notices that left the portal before their body was fetched; detecting an update that is not visible in the portal's list before the notice is fetched again.
+- **Out of scope**: deciding what is new or important, the morning trigger, and reporting to the Student; any write operation on the portal other than restoring the unread state and confirming the reminder of unanswered surveys; answering surveys; timetable, assignments, syllabus, and grades; other universities; multiple users; login through the university identity provider; full-text search of bodies; recovering notices that left the portal before their body was fetched; detecting an update that is not visible in the portal's list before the notice is fetched again.
 - **Adjacent expectations**:
   - The portal accepts direct login with a student ID and password, and is unavailable every day from 2:00 to 5:00 JST.
   - The MCP client judges what is new and important, chooses how attachments are returned, and relays operational alerts to the Administrator.
@@ -64,6 +64,9 @@ Terms used in this document:
 8. If the portal rejects the student ID or password, the Notices MCP Server shall stop all further login attempts and include an operational alert in every tool response while login is stopped.
 9. While login is stopped because of rejected credentials, the Notices MCP Server shall remain stopped across restarts until the Administrator changes the credentials or explicitly clears the stop.
 10. If the portal is under maintenance, unreachable, or returns an unrecognized page, the Notices MCP Server shall treat the portal as unavailable and shall not treat the condition as rejected credentials.
+11. When the portal shows its known reminder of unanswered surveys after login, the Notices MCP Server shall confirm the reminder and continue processing the same call, without answering any survey.
+12. If the portal showed the reminder of unanswered surveys at the latest login, the Notices MCP Server shall include an operational alert in every tool response that asks the MCP client to tell the Student that surveys are waiting on the portal.
+13. If a page after login differs from the known reminder in its identifier, its button, or its input fields, the Notices MCP Server shall not confirm it.
 
 ### Requirement 2: Notice List
 **Objective:** As a Student, I want the MCP client to see every notice, so that nothing is missed regardless of its age or addressee.
@@ -150,7 +153,7 @@ Terms used in this document:
 2. The Notices MCP Server shall not change the state of notices that were already read before the call.
 3. If the unread state could not be preserved or confirmed, the Notices MCP Server shall identify the affected notice in the response.
 4. If no method of preserving the unread state is available, the Notices MCP Server shall not fetch the bodies or attachments of unread notices from the portal and shall state the reason in the response.
-5. The Notices MCP Server shall not perform any write operation on the portal other than login, logout, and restoring the unread state.
+5. The Notices MCP Server shall not perform any write operation on the portal other than login, logout, restoring the unread state, and confirming the reminder of unanswered surveys (1.11).
 
 ### Requirement 8: Portal Access Limits
 **Objective:** As a Student, I want portal access to stay low no matter how the MCP client behaves, so that I comply with the university's ban on mass access.

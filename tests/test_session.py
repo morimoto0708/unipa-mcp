@@ -4,7 +4,14 @@ from collections.abc import Awaitable, Callable
 
 import httpx2
 import pytest
-from fake_portal import BASE_URL, PASSWORD, USER_ID, FakeNotice, FakePortal
+from fake_portal import (
+    BASE_URL,
+    PASSWORD,
+    REMINDER_BUTTON,
+    USER_ID,
+    FakeNotice,
+    FakePortal,
+)
 from pydantic import SecretStr
 from support import FakeClock, MemoryStateStore
 
@@ -240,6 +247,50 @@ def test_an_unknown_menu_label_is_an_unexpected_structure() -> None:
             await bench.session.open_page(PortalPage(menu_label="ない"), bench.call())
 
     run(Bench(), scenario)
+
+
+@pytest.mark.parametrize("reminders", [1, 2])
+def test_survey_reminders_after_login_are_confirmed_and_remembered(reminders: int) -> None:
+    async def scenario(bench: Bench) -> None:
+        assert not bench.session.survey_reminder_seen
+        html = await bench.session.open_page(NOTICES, bench.call())
+        assert "marker-title" in html
+        await bench.session.open_page(NOTICES, bench.call())
+        assert bench.session.survey_reminder_seen
+        confirmed = [r for r in bench.portal.requests if REMINDER_BUTTON in r.fields]
+        assert len(confirmed) == reminders
+
+        bench.portal.survey_reminders = 0
+        bench.portal.expire_session()
+        await bench.session.open_page(NOTICES, bench.call())
+        assert not bench.session.survey_reminder_seen
+
+    bench = Bench()
+    bench.portal.survey_reminders = reminders
+    run(bench, scenario)
+
+
+def test_a_reminder_that_never_ends_is_not_confirmed_forever() -> None:
+    async def scenario(bench: Bench) -> None:
+        with pytest.raises(PortalUnavailable):
+            await bench.session.open_page(NOTICES, bench.call())
+        assert len([r for r in bench.portal.requests if REMINDER_BUTTON in r.fields]) == 3
+
+    bench = Bench()
+    bench.portal.survey_reminders = 99
+    run(bench, scenario)
+
+
+def test_a_page_that_differs_from_the_known_reminder_is_left_alone() -> None:
+    async def scenario(bench: Bench) -> None:
+        with pytest.raises(PageStructureError):
+            await bench.session.open_page(NOTICES, bench.call())
+        assert not [r for r in bench.portal.requests if REMINDER_BUTTON in r.fields]
+
+    bench = Bench()
+    bench.portal.survey_reminders = 1
+    bench.portal.reminder_extra = '<input type="radio" name="funcForm:answer">'
+    run(bench, scenario)
 
 
 def test_limits_and_deadlines_stop_a_call_before_it_sends() -> None:

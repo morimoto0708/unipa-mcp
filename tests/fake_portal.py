@@ -20,6 +20,8 @@ _LOGIN_PATH = "/uprx/up/login.xhtml"
 _TOP_PATH = "/uprx/up/top.xhtml"
 _NOTICES_PATH = "/uprx/up/notices.xhtml"
 _NOTICES_MENU_ID = "2_0_1"
+_REMINDER_PATH = "/uprx/up/reminder.xhtml"
+REMINDER_BUTTON = "funcForm:j_idt167"
 
 
 @dataclass
@@ -44,6 +46,7 @@ class RecordedRequest:
 class _Session:
     token: int
     path: str = _TOP_PATH
+    reminders: int = 0
 
 
 class FakePortal:
@@ -53,6 +56,8 @@ class FakePortal:
         self.maintenance = False
         self.sessions_never_work = False
         self.unknown_page_after_login = False
+        self.survey_reminders = 0  # shown one after the other after each login
+        self.reminder_extra = ""  # makes the reminder differ from the known one
         self.redirect_next_to: str | None = None
         self.fail_next_with: Exception | None = None
         self.before_answer: Callable[[httpx2.Request], None] | None = None
@@ -99,20 +104,23 @@ class FakePortal:
         if given != (USER_ID, self.password) or "javax.faces.ViewState" not in fields:
             return self._login_page("ログインIDまたはパスワードが正しくありません")
         name = f"marker-session-{self._next()}"
-        session = _Session(token=self._next())
+        session = _Session(token=self._next(), reminders=self.survey_reminders)
         if not self.sessions_never_work:
             self._sessions[name] = session
-        response = self._portal_page(session, "<div id='portalCont'>marker-top</div>")
+        response = self._top_page(session)
         response.headers["set-cookie"] = f"JSESSIONID={name}; Path=/uprx; Secure; HttpOnly"
         return response
 
     def _act(self, session: _Session, fields: Mapping[str, str]) -> httpx2.Response:
+        if session.path == _REMINDER_PATH:
+            confirmed = {"funcForm", "javax.faces.source", REMINDER_BUTTON} <= fields.keys()
+            session.reminders -= confirmed
+            return self._top_page(session)  # everything else leads back to the reminder
         if fields.get("menuForm:mainMenu_menuid") == _NOTICES_MENU_ID:
             session.path = _NOTICES_PATH
             return self._portal_page(session, self._notice_list())
         if "headerForm:logo" in fields:
-            session.path = _TOP_PATH
-            return self._portal_page(session, "<div id='portalCont'>marker-top</div>")
+            return self._top_page(session)
         for name in fields:
             match name.split(":"):
                 case ["funcForm", "file", notice, position]:
@@ -126,7 +134,7 @@ class FakePortal:
                     return self._portal_page(session, self._notice_list())
                 case _:
                     pass
-        return self._portal_page(session, "<div id='portalCont'>marker-top</div>")
+        return self._top_page(session)
 
     # --- Pages -----------------------------------------------------------------------------
 
@@ -139,8 +147,21 @@ class FakePortal:
 <button type="submit" name="loginForm:loginButton">ログイン</button>
 <input type="hidden" name="javax.faces.ViewState" value="login-{self._next()}"></form>""")
 
-    def _portal_page(self, session: _Session, content: str) -> httpx2.Response:
+    def _top_page(self, session: _Session) -> httpx2.Response:
+        if session.reminders:
+            session.path = _REMINDER_PATH
+            return self._portal_page(session, survey_reminder(self.reminder_extra), menu=False)
+        session.path = _TOP_PATH
+        return self._portal_page(session, "<div id='portalCont'>marker-top</div>")
+
+    def _portal_page(
+        self, session: _Session, content: str, *, menu: bool = True
+    ) -> httpx2.Response:
         session.token = self._next()
+        item = f"""<form id="menuForm" method="post" action="{session.path}">
+<a class="ui-menuitem-link"
+ data-pfconfirmcommand="{{'menuForm:mainMenu_menuid':'{_NOTICES_MENU_ID}'}}"
+><span class="ui-menuitem-text">掲示板</span></a></form>"""
         return _page(f"""
 <form id="headerForm" method="post" action="{session.path}">
 <input type="hidden" name="rx-token" value="{session.token}">
@@ -148,9 +169,7 @@ class FakePortal:
 <input type="hidden" name="rx-deviceKbn" value="1">
 <input type="hidden" name="rx-loginType" value="">
 <input type="hidden" name="javax.faces.ViewState" value="view-{session.token}"></form>
-<form id="menuForm" method="post" action="{session.path}"><a class="ui-menuitem-link"
- data-pfconfirmcommand="{{'menuForm:mainMenu_menuid':'{_NOTICES_MENU_ID}'}}"
-><span class="ui-menuitem-text">掲示板</span></a></form>
+<nav id="mainMenu">{item if menu else ""}</nav>
 <form id="funcForm" method="post" action="{session.path}">{content}</form>""")
 
     def _notice_list(self) -> str:
@@ -203,6 +222,15 @@ class FakePortal:
     def _next(self) -> int:
         self._counter += 1
         return self._counter
+
+
+def survey_reminder(extra: str = "") -> str:
+    """The content of the page that asks to answer surveys, as recorded from the real portal."""
+    return f"""<div id="funcHeader"><h2>EUC未回答メッセージ<img alt="">[Xup001]</h2></div>
+<input type="hidden" name="funcForm" value="funcForm"><div>marker-survey</div>
+<button type="submit" id="{REMINDER_BUTTON}" name="{REMINDER_BUTTON}"
+ onclick="PrimeFaces.ab({{s:&quot;{REMINDER_BUTTON}&quot;}});return false;"
+><span class="ui-button-text">確定</span></button>{extra}"""
 
 
 def _page(content: str) -> httpx2.Response:

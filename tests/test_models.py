@@ -41,6 +41,7 @@ def test_error_codes_match_the_design() -> None:
         "login_stopped",
         "archive_capacity",
         "archive_write_failed",
+        "survey_reminder",
     }
 
 

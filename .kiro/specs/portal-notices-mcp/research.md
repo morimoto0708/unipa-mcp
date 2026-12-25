@@ -42,6 +42,15 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - Defect: the checkboxes are looked up in the whole panel, so every notice gets the state of the first one.
 - **Implications**: Starting point for `pages` and `board`; per-entry parsing; gates G2 to G8.
 
+### First run on the real portal
+- **Context**: The Student ran the probe on 2026-12-25 and allowed the raw output of that run to be read.
+- **Findings**:
+  - Login over HTTP works. The portal then showed a reminder of unanswered surveys (`Xup001`) with an empty main menu, so the notice list was not reached.
+  - Posting to the top page, as `get-unipa` does, returned the same reminder. The page has no logo button.
+  - The reminder's form holds only hidden token fields and the button 確定. All forms on the page carry the same tokens.
+  - `get-unipa` opens a link with the same `PrimeFaces.ab` script by an ordinary form post with `javax.faces.source` and `javax.faces.partial.execute`, and gets a full page.
+- **Implications**: The reminder has to be confirmed. The Student approved this as an exception to 7.5, limited to this page. Whether the portal records the confirmation, and whether the ordinary form post is accepted here, is shown by the next run. G1 is open, and G4 to G7 are not yet answered.
+
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
 - **Findings**: Nothing usable; results were about other products.

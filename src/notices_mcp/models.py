@@ -37,6 +37,7 @@ class AlertCode(StrEnum):
     LOGIN_STOPPED = "login_stopped"
     ARCHIVE_CAPACITY = "archive_capacity"
     ARCHIVE_WRITE_FAILED = "archive_write_failed"
+    SURVEY_REMINDER = "survey_reminder"
 
 
 class PostingStatus(StrEnum):

@@ -35,9 +35,11 @@ from notices_mcp.pages import (
     form_state,
     login_form,
     menu_id,
+    reminder_confirmation,
 )
 
 _MAX_REDIRECTS = 5
+_MAX_REMINDERS = 3
 _REQUEST_TIMEOUT = 30.0
 _LOGIN_PAUSE = 300.0
 _LOGIN_STOP_KEY = "login_stop"
@@ -100,6 +102,7 @@ class PortalSession:
         self._pacer = pacer
         self._store = store
         self._clock = clock
+        self.survey_reminder_seen = False  # whether the portal asked for surveys at the last login
         self._page: FormState | None = None
         self._requests_sent = 0
         self._next_login_at = 0.0
@@ -192,6 +195,7 @@ class PortalSession:
             match classify(html, after_login=True):
                 case PageKind.PORTAL:
                     self._page = form_state(html)
+                    self.survey_reminder_seen = False
                 case PageKind.LOGIN_REJECTED:
                     rejected = True
                     self._stop_logins()
@@ -220,10 +224,11 @@ class PortalSession:
         return f"{salt.hex()}:{digest.hex()}"
 
     async def _navigate(self, page: PortalPage, call: CallContext) -> str:
-        # The menu is always used from the top page, as the portal may show surveys after login.
+        # The menu is always used from the top page.
         html = await self.submit(
             "headerForm", {"rx.sync.source": "headerForm:logo", "headerForm:logo": ""}, call
         )
+        html = await self._pass_reminders(html, call)
         if page.menu_label is None:
             return html
         fields = {
@@ -232,6 +237,18 @@ class PortalSession:
             "menuForm:mainMenu_menuid": menu_id(html, page.menu_label),
         }
         return await self.submit("menuForm", fields, call)
+
+    async def _pass_reminders(self, html: str, call: CallContext) -> str:
+        """Confirm the reminder of unanswered surveys, which blocks the menu after a login."""
+        for _ in range(_MAX_REMINDERS):
+            confirmation = reminder_confirmation(html)
+            if confirmation is None:
+                return html
+            self.survey_reminder_seen = True
+            html = await self.submit("funcForm", confirmation, call)
+        if reminder_confirmation(html) is not None:
+            raise PortalUnavailable("the portal keeps showing its reminder of surveys")
+        return html
 
     def _open_page_or_expired(self) -> FormState:
         if self._page is None:

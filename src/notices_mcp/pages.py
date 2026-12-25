@@ -88,6 +88,41 @@ def menu_id(html: str, label: str) -> str:
     raise PageStructureError("main menu item")
 
 
+def reminder_confirmation(html: str) -> dict[str, str] | None:
+    """The fields that confirm the reminder of unanswered surveys, or None for any other page.
+
+    Every detail must match the recorded page, so that nothing else is ever confirmed. The form of
+    the reminder has no field for an answer, only the button.
+    """
+    page = _parse(html)
+    title, form = page.select_one("#funcHeader h2"), page.select_one("form#funcForm")
+    if title is None or form is None:
+        return None
+    heading = title.get_text(strip=True)
+    if "未回答" not in heading or not heading.endswith("[Xup001]"):
+        return None
+    controls = [
+        control
+        for control in form.select("a, button, input, select, textarea")
+        if control.name != "input"
+        or control.get("type") != "hidden"
+        or control.get("name") not in ("funcForm", *_TOKEN_FIELDS)
+    ]
+    if len(controls) != 1 or controls[0].name != "button":
+        return None
+    button = controls[0]
+    name = button.get("name")
+    if not isinstance(name, str) or button.get_text(strip=True) != "確定":
+        return None
+    if button.get("onclick") != f'PrimeFaces.ab({{s:"{name}"}});return false;':
+        return None
+    return {
+        "javax.faces.source": name,
+        "javax.faces.partial.execute": "@all",
+        name: name,
+    }
+
+
 @lru_cache(maxsize=2)  # one page is usually read by several functions in a row
 def _parse(html: str) -> BeautifulSoup:
     return BeautifulSoup(html, "html5lib")

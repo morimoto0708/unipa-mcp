@@ -223,6 +223,8 @@ stateDiagram-v2
 - Rejected means that the login form came back **with an error message** after submitting credentials. A login form without a message, a maintenance page, an HTTP error, or an unknown page means unavailable.
 - The cool-down prevents repeated logins that could lock the account when the cause is unknown. It applies only once credentials were sent; maintenance or a network error before that does not start it.
 - `Stopped` is persisted with a salted `scrypt` fingerprint of the credentials. At startup a different fingerprint clears the stop; the command `clear-login-stop` clears it explicitly. The stop is read from the archive before every login.
+- After a login the portal may show a reminder of unanswered surveys (screen `Xup001`) instead of the top page. It has no menu and returns until its only button, 確定, is sent. `PortalSession` sends that button as an ordinary form post, at most 3 times in a row, and then uses the menu.
+- `pages.reminder_confirmation` recognizes the reminder by its screen identifier, its heading, its single button with the exact label and script, and the absence of any other input field. Any other page is never confirmed and ends as `portal_unavailable`.
 
 ### Deciding between archive and portal
 
@@ -250,6 +252,8 @@ flowchart TD
 | 1.4, 1.5, 1.6, 1.7 | Automatic login, reuse, one re-login | PortalSession | `PortalSession.request` | Session and login |
 | 1.8, 1.9 | Stop on rejected credentials | PortalSession, Archive, `__main__` | `login_stop` state | Session and login |
 | 1.10 | Unavailable is not rejected | Pages, PortalSession | `classify` | Session and login |
+| 1.11, 1.13 | Confirm only the known survey reminder | Pages, PortalSession | `reminder_confirmation` | Session and login |
+| 1.12 | Alert about waiting surveys | PortalSession, NoticeService, Tools | `survey_reminder_seen`, `survey_reminder` | |
 | 2.1, 2.2 | Check the site, all notices | NoticeService, NoticeBoard | `fetch_list` | |
 | 2.3, 2.4, 2.5 | Merge archived, fields | NoticeService, Matching, Archive | `ListEntryOut` | |
 | 2.6, 2.7 | Filters, total, check time | NoticeService, Tools | `list_notices` | |
@@ -294,7 +298,7 @@ flowchart TD
 | Matching | Domain | Decide identity and change | 6.1, 6.2, 6.3, 6.4, 6.8, 6.9 | none | Service |
 | Archive | Data | Persist everything | 2.11, 4.4, 5.1 to 5.10, 6.7 | sqlite3 (P0), volume (P0) | Service, State |
 | Pacer | Portal | Enforce access limits | 8.1 to 8.7 | StateStore (P1) | Service, State |
-| PortalSession | Portal | Login and requests | 1.4 to 1.10 | httpx2 (P0), Pacer (P0) | Service, State |
+| PortalSession | Portal | Login and requests | 1.4 to 1.11, 1.13 | httpx2 (P0), Pacer (P0) | Service, State |
 | NoticeBoard | Portal | Notice operations on the portal | 2.2, 7.1 to 7.5 | PortalSession (P0), Pages (P0) | Service |
 | NoticeService | Application | Orchestrate tool requests | 2, 3, 4, 7, 8 | Archive (P0), NoticeBoard (P0) | Service, State |
 | Tools | Interface | MCP contracts and envelope | 2.13, 4.2 to 4.7, 9.4, 9.6, 9.7 | NoticeService (P0), mcp (P0) | API |
@@ -373,10 +377,11 @@ class Pacer:
 | Field | Detail |
 |-------|--------|
 | Intent | Hold the login and send every portal request |
-| Requirements | 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10 |
+| Requirements | 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 1.11, 1.13 |
 
 ```python
 class PortalSession:
+    survey_reminder_seen: bool  # at the latest login
     async def open_page(self, page: PortalPage, call: CallContext) -> str: ...
     async def submit(self, form: str, fields: Mapping[str, str], call: CallContext) -> str: ...
     def download(self, request: DownloadRequest, call: CallContext
@@ -489,7 +494,7 @@ All tools are registered with `structured_output=False` and `read_only_hint=True
 ```
 - `portal.status` is `current`, `stale`, or `not_accessed`.
 - Titles, bodies, and file names never appear in the `server` block; failures refer to identifiers.
-- Alert codes: `login_stopped`, `archive_capacity` (current usage and limit), `archive_write_failed`.
+- Alert codes: `login_stopped`, `archive_capacity` (current usage and limit), `archive_write_failed`, `survey_reminder` (surveys wait on the portal; the Student answers them there).
 
 | Tool | Arguments | `external_data` |
 |------|-----------|-----------------|

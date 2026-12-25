@@ -1,7 +1,15 @@
 import pytest
+from fake_portal import REMINDER_BUTTON, survey_reminder
 
 from notices_mcp.models import PageStructureError
-from notices_mcp.pages import PageKind, classify, form_state, login_form, menu_id
+from notices_mcp.pages import (
+    PageKind,
+    classify,
+    form_state,
+    login_form,
+    menu_id,
+    reminder_confirmation,
+)
 
 TOKENS = """
 <input type="hidden" name="rx-token" value="t1"><input type="hidden" name="rx-loginKey" value="k1">
@@ -102,6 +110,40 @@ def test_a_structure_error_names_the_rule_and_quotes_no_page_text(html: str) -> 
         form_state(html)
     assert caught.value.rule
     assert "secret-text" not in str(caught.value)
+
+
+def _reminder(old: str = "", new: str = "") -> str:
+    content = survey_reminder()
+    assert old in content
+    return f'<form id="funcForm">{content.replace(old, new) if old else content}</form>'
+
+
+def test_a_survey_reminder_is_confirmed_like_its_button_does() -> None:
+    assert reminder_confirmation(_reminder()) == {
+        "javax.faces.source": REMINDER_BUTTON,
+        "javax.faces.partial.execute": "@all",
+        REMINDER_BUTTON: REMINDER_BUTTON,
+    }
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        PORTAL,
+        LOGIN.format(message=""),
+        _reminder("[Xup001]", "[Xup002]"),
+        _reminder("未回答", "同意"),
+        _reminder("確定", "回答する"),
+        _reminder("PrimeFaces.ab(", "other("),
+        _reminder("<button", '<input type="radio" name="funcForm:answer"><button'),
+        _reminder("<button", '<input type="hidden" name="funcForm:other"><button'),
+        _reminder("<button", '<textarea name="funcForm:answer"></textarea><button'),
+        _reminder("<button", '<button name="funcForm:second">確定</button><button'),
+        _reminder("<button", '<a href="#">確定</a><button'),
+    ],
+)
+def test_no_other_page_is_confirmed(html: str) -> None:
+    assert reminder_confirmation(html) is None
 
 
 def test_a_login_form_without_its_input_fields_is_an_unexpected_structure() -> None:
