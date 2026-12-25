@@ -62,7 +62,7 @@ def test_the_container_is_not_killed_before_the_server_has_stopped() -> None:
 
 
 def test_a_check_with_invented_notices_does_not_touch_the_real_archive() -> None:
-    readme = (ROOT / "README.md").read_text()
+    readme = (ROOT / "README.en.md").read_text()
     section = readme.partition("## Check with invented notices")[2].partition("\n## ")[0]
     exports = " ".join(re.findall(r"^export (.+)$", section, re.MULTILINE))
     variables = dict(re.findall(r"(\w+)=(\S*)", exports))
@@ -124,13 +124,29 @@ def test_the_image_contains_only_what_it_needs() -> None:
     assert re.search(r"^USER 10001", dockerfile, re.M)
 
 
-def test_the_instructions_name_only_what_exists() -> None:
-    readme = (ROOT / "README.md").read_text()
+def test_the_instructions_are_the_same_in_both_languages() -> None:
+    def commands(name: str) -> list[str]:
+        blocks = re.findall(r"```\w+\n(.*?)```", (ROOT / name).read_text(), re.DOTALL)
+        return [re.sub(r" +# .*", "", block) for block in blocks]
+
+    def headings(name: str) -> list[str]:
+        return re.findall(
+            r"^#+ ", re.sub(r"```.*?```", "", (ROOT / name).read_text(), flags=re.S), re.M
+        )
+
+    assert len(commands("README.md")) > 10
+    assert commands("README.md") == commands("README.en.md")
+    assert headings("README.md") == headings("README.en.md")
+
+
+@pytest.mark.parametrize("name", ["README.md", "README.en.md"])
+def test_the_instructions_name_only_what_exists(name: str) -> None:
+    readme = (ROOT / name).read_text()
     example = (ROOT / ".env.example").read_text()
     settings = set(re.findall(r"`([A-Z]+_[A-Z_]+)[`=]", readme))
     assert settings
     assert settings <= set(re.findall(r"^#? ?([A-Z_]+)=", example, re.MULTILINE))
-    alerts = re.findall(r"^### Alert `(\w+)`", readme, re.MULTILINE)
+    alerts = re.findall(r"^### (?:Alert|警告) `(\w+)`", readme, re.MULTILINE)
     assert sorted(alerts) == sorted(AlertCode)
     assert "notices_mcp clear-login-stop" in readme
     assert "notices-mcp_archive" in readme

@@ -1,27 +1,29 @@
 # notices-mcp
 
-A self-hosted MCP server that lets an MCP client, such as Claude, read the notices on a university portal without receiving the portal credentials.
+[English](README.en.md)
 
-- Three read-only tools: `list_notices`, `get_notices`, and `get_attachment`.
-- The server logs in by itself. The user ID and the password never leave it, except to the portal.
-- Notices that were unread on the portal stay unread there.
-- Every notice that was fetched is archived with its attachments and stays readable after it has left the portal.
-- Access to the portal is slow on purpose: tool calls at least 10 seconds apart, requests at least 1 second apart, and at most 200 requests per hour.
+大学ポータルの掲示を、ClaudeなどのMCPクライアントから読めるようにする、セルフホスト型のMCPサーバーです。ポータルの認証情報はクライアントに渡りません。
+
+- ツールは`list_notices`、`get_notices`、`get_attachment`の3つで、どれも読み取り専用です。
+- ログインはサーバーが自動で行います。ユーザーIDとパスワードの送信先はポータルだけです。
+- ポータルで未読だった掲示は、未読のまま残ります。
+- 取得した掲示は添付ファイルも含めて保管し、ポータルから消えた後も読めます。
+- ポータルへのアクセスは意図的に遅くしています。ツールの呼び出しは10秒以上、リクエストは1秒以上の間隔をあけ、リクエストは1時間に200回までです。
 
 > [!IMPORTANT]
-> The server supports one portal, which runs UNIVERSAL PASSPORT RX, and has been developed for that one only. Portals of other universities have not been tested and are not supported.
+> 対応しているのは、UNIVERSAL PASSPORT RXで動く1つのポータルだけです。開発もそのポータルだけを対象にしています。ほかの大学のポータルでは試しておらず、対応していません。
 >
-> The project is not released yet. The checks of the container and of the finished server against the real portal are still to be done.
+> まだ正式公開前です。コンテナの確認と、完成したサーバーを実際のポータルにつなぐ確認が残っています。
 
-Run it only on a machine that you manage yourself, because it holds your portal credentials. Follow the rules of your university for automated access, and do not raise the access limits without need.
+ポータルの認証情報を置くので、必ず自分で管理しているマシンで動かしてください。自動アクセスについては大学の規則に従い、必要がないのにアクセスの上限を引き上げないでください。
 
-## Setup
+## セットアップ
 
-You need a Linux server (ARM64 or x86-64) with Docker Compose, a domain name, and a reverse proxy that provides HTTPS.
+Docker Composeが使えるLinuxサーバー（ARM64またはx86-64）、ドメイン名、HTTPSを受け持つリバースプロキシが必要です。
 
-### 1. Secret files
+### 1. 認証情報のファイル
 
-The server reads the user ID, the password, and an access token from files. Run this with bash in the directory of the project. It asks for the user ID and the password and does not show them:
+サーバーは、ユーザーID、パスワード、アクセストークンをファイルから読みます。プロジェクトのディレクトリで、次のコマンドをbashで実行してください。ユーザーIDとパスワードの入力を求められますが、入力した文字は画面に出ません。
 
 ```sh
 install -d -m 0700 secrets
@@ -36,36 +38,36 @@ unset value
 chmod 0444 secrets/*
 ```
 
-The directory can be entered only by you. The files in it are readable, because Docker hands them to the container with their owner and mode, and the server runs there as user 10001. Do not loosen the mode of the directory. `secrets/` is ignored by Git and is not copied into the image. To keep the files elsewhere, set `SECRETS_DIR`.
+このディレクトリに入れるのは自分だけです。中のファイルは誰でも読める設定ですが、これは、Dockerがファイルを所有者と権限を変えずにコンテナへ渡し、サーバーがその中でユーザー10001として動くためです。ディレクトリの権限は緩めないでください。`secrets/`はGitの管理対象外で、イメージにも入りません。別の場所に置くときは`SECRETS_DIR`を設定します。
 
-### 2. Settings
+### 2. 設定
 
 ```sh
 cp .env.example .env
 ```
 
-Set `PORTAL_BASE_URL` to the address of the portal up to and with `/uprx/`, and `PUBLIC_HOST` to the host name of your server. [.env.example](.env.example) explains all other settings. Never write a secret into `.env`.
+`PORTAL_BASE_URL`にはポータルのアドレスを`/uprx/`まで含めて書き、`PUBLIC_HOST`にはサーバーのホスト名を書きます。ほかの設定は[.env.example](.env.example)で説明しています。`.env`には、パスワードやトークンを絶対に書かないでください。
 
-The archive is kept in a volume that Docker manages. To choose a directory instead, create it for user 10001 and set `ARCHIVE_PATH`:
+保管データは、Dockerが管理するボリュームに入ります。代わりに特定のディレクトリを使うときは、ユーザー10001用に作成し、`ARCHIVE_PATH`を設定します。
 
 ```sh
 sudo install -d -m 0700 -o 10001 -g 10001 /srv/notices-archive
 ```
 
-Use this directory for nothing else: the server empties the directory `cache` in it at every start. Never run two servers with the same archive.
+このディレクトリはほかの用途に使わないでください。サーバーは起動するたびに、その中の`cache`ディレクトリを空にします。また、同じ保管データで2つのサーバーを動かさないでください。
 
-### 3. Start
+### 3. 起動
 
 ```sh
 docker compose up -d --build
-curl http://127.0.0.1:8765/healthz   # or the address in HOST_ADDRESS
+curl http://127.0.0.1:8765/healthz   # HOST_ADDRESSを設定した場合はそのアドレス
 ```
 
-The answer `{"status":"ok"}` tells that the server is running. If it does not start, `docker compose logs` names the setting that is missing or invalid.
+`{"status":"ok"}`と返れば、サーバーは動いています。起動しないときは`docker compose logs`を見てください。足りない設定や誤った設定の名前が出ます。
 
 ### 4. HTTPS
 
-The container speaks plain HTTP, and by default its port is published only on `127.0.0.1`. Claude connects from the internet to port 443, so a reverse proxy outside the container has to add HTTPS. An example for nginx on the same machine, with a host name of its own:
+コンテナは暗号化しないHTTPだけを受け付け、標準ではポートを`127.0.0.1`にだけ公開します。Claudeはインターネットからポート443に接続するので、コンテナの外のリバースプロキシでHTTPSにする必要があります。次は、同じマシンのnginxで専用のホスト名を使う例です。
 
 ```nginx
 server {
@@ -82,7 +84,7 @@ server {
 }
 ```
 
-To share a host name with other services, choose a path such as `/notices`, set `PUBLIC_PATH=/notices` in `.env`, run `docker compose up -d`, and add this to the existing `server` block:
+ほかのサービスと同じホスト名を使うときは、`/notices`のようなパスを決めます。`.env`に`PUBLIC_PATH=/notices`と書いて`docker compose up -d`を実行し、既存の`server`ブロックに次を加えます。
 
 ```nginx
 location = /notices/mcp {
@@ -92,48 +94,48 @@ location = /notices/mcp {
 }
 ```
 
-The address for Claude is then `https://notices.example/notices/mcp`. The server also accepts requests from which the proxy has already removed the path.
+この場合、Claudeに登録するアドレスは`https://notices.example/notices/mcp`です。プロキシがパスを取り除いて転送する構成でも動きます。
 
-- `Host` must arrive unchanged and equal `PUBLIC_HOST`; otherwise the server answers 421.
-- `proxy_read_timeout` must be longer than `RESPONSE_TIME_SECONDS`.
-- Admit only the addresses that need the server, so that the token alone is not enough. Anthropic publishes [the addresses that Claude connects from](https://platform.claude.com/docs/en/api/ip-addresses). In nginx, write one `allow` line into the `location` block for each of them and for every computer on which you use Claude Code, and then `deny all;`.
+- `Host`は書き換えずに転送し、`PUBLIC_HOST`と一致させてください。一致しないと、サーバーは421を返します。
+- `proxy_read_timeout`は`RESPONSE_TIME_SECONDS`より長くしてください。
+- 守りをトークンだけに頼らないよう、必要なアドレスからの接続だけを許可してください。Claudeの接続元は、Anthropicが[一覧を公開しています](https://platform.claude.com/docs/en/api/ip-addresses)。nginxでは`location`ブロックに、その各アドレスと、Claude Codeを使う各マシンのアドレスを1つずつ`allow`の行で書き、最後に`deny all;`と書きます。
 
-#### A proxy on another machine
+#### プロキシが別のマシンにある場合
 
-If the proxy runs on another machine of your network, set `HOST_ADDRESS` in `.env` to the address of this machine in that network, such as `192.168.1.20`, run `docker compose up -d`, and use this address in `proxy_pass`. Do not use `0.0.0.0`; it would open the port in every network of the machine.
+プロキシが同じネットワークの別のマシンで動いているときは、そのネットワークでのこのマシンのアドレス（例: `192.168.1.20`）を`.env`の`HOST_ADDRESS`に書き、`docker compose up -d`を実行します。`proxy_pass`にも同じアドレスを使います。`0.0.0.0`は使わないでください。このマシンがつながるすべてのネットワークにポートが開きます。
 
-Between the proxy and the server nothing is encrypted: whoever can read the traffic there gets the token and your notices. Use only a network that you trust, or connect the two machines with a VPN such as WireGuard and set `HOST_ADDRESS` to the VPN address.
+プロキシとサーバーの間は暗号化されません。そこの通信を読める人には、トークンも掲示の内容も見えます。信頼できるネットワークだけで使うか、WireGuardなどのVPNで2台をつなぎ、`HOST_ADDRESS`にVPN側のアドレスを設定してください。
 
-Let only the proxy connect. Docker passes published ports by firewalls such as `ufw`, so the rule belongs into the chain `DOCKER-USER`. With `192.168.1.10` as the address of the proxy:
+接続できる相手はプロキシだけに絞ってください。Dockerが公開するポートには`ufw`などのファイアウォールが効かないため、ルールは`DOCKER-USER`チェーンに入れます。プロキシのアドレスが`192.168.1.10`の場合は次のとおりです。
 
 ```sh
 sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8765 --ctdir ORIGINAL \
   ! -s 192.168.1.10 -j DROP
 ```
 
-The rule is gone after a restart of the machine unless you save it. Afterwards check from a third machine that `curl http://192.168.1.20:8765/healthz` gets no answer.
+このルールは、保存しておかないとマシンの再起動で消えます。設定したら、3台目のマシンから`curl http://192.168.1.20:8765/healthz`を実行し、応答がないことを確かめてください。
 
-### 5. Connector
+### 5. コネクタ
 
-In Claude (as of December 2026; Team and Enterprise plans do this in the organization settings):
+Claudeでの登録手順です（2026年12月時点。TeamプランとEnterpriseプランでは組織の設定から行います）。
 
-1. Open [Connectors](https://claude.ai/customize/connectors), and choose **+ Add** and **Add custom connector**.
-2. Enter `https://notices.example/mcp` with your own host name, and with the path if you chose one. Never put the token into the address.
-3. As **Sign-in method** choose **API key**, paste the content of `secrets/mcp_token`, and under **Send as** choose **Authorization: Bearer**.
-4. Click **Add**, and ask Claude for the list of notices.
+1. [Connectors](https://claude.ai/customize/connectors)を開き、**+ Add**、**Add custom connector**の順に選びます。
+2. `https://notices.example/mcp`のホスト名を自分のものに替えて入力します。パスを決めた場合はパスも含めます。アドレスにトークンを入れないでください。
+3. **Sign-in method**で**API key**を選んで`secrets/mcp_token`の中身を貼り付け、**Send as**で**Authorization: Bearer**を選びます。
+4. **Add**を押し、Claudeに掲示の一覧を頼んでみます。
 
-In Claude Code:
+Claude Codeでは次のコマンドを使います。
 
 ```sh
 claude mcp add --transport http notices https://notices.example/mcp \
   --header "Authorization: Bearer $(cat secrets/mcp_token)"
 ```
 
-Everybody who has the token can read your notices. To replace it, delete `secrets/mcp_token`, repeat the `openssl` and the `chmod` command of step 1, run `docker compose up -d --force-recreate`, and remove the connector and add it again, because Claude does not let you change the sign-in of an existing one.
+トークンを持っている人は、誰でもあなたの掲示を読めます。トークンを替えるときは、`secrets/mcp_token`を消し、手順1の`openssl`と`chmod`のコマンドをもう一度実行してから、`docker compose up -d --force-recreate`を実行します。既存のコネクタのサインイン設定は変更できないので、コネクタは一度削除して登録し直してください。
 
-## Check with invented notices
+## 架空の掲示で動作を確認する
 
-This checks the container and the connection of a client without the portal, and needs no credentials for it. A project name of its own keeps the invented notices apart from your real archive. Run all of it in one shell in the directory of the project:
+ポータルにつながずに、コンテナとクライアントの接続を確かめる手順です。ポータルの認証情報は要りません。専用のプロジェクト名を使うので、架空の掲示が本番の保管データに混ざることもありません。プロジェクトのディレクトリで、すべて同じシェルで実行してください。
 
 ```sh
 export COMPOSE_PROJECT_NAME=notices-check HOST_ADDRESS= HOST_PORT=8766 ARCHIVE_PATH=
@@ -149,16 +151,16 @@ docker compose run --rm -T --entrypoint python notices-mcp - /data < tools/dummy
 docker compose up -d
 ```
 
-The second to last command prints a word for each attachment. Keep the words to yourself: a client that can name them has read the files. Then connect it to port 8766 with the new token, for example Claude Code on the same machine:
+最後から2番目のコマンドは、添付ファイルごとに合言葉を表示します。合言葉はクライアントに教えないでください。クライアントが合言葉を答えられれば、ファイルを読めたと分かります。続いて、新しいトークンでポート8766に接続します。同じマシンのClaude Codeなら次のとおりです。
 
 ```sh
 claude mcp add --transport http notices-check http://127.0.0.1:8766/mcp \
   --header "Authorization: Bearer $(cat "$SECRETS_DIR/mcp_token")"
 ```
 
-`list_notices` cannot reach a portal, so it reports `stale` and shows the invented notices. The largest attachment is over the default of `MAX_BINARY_BYTES`: it is refused as binary content, and available only as base64 in many parts.
+`list_notices`はポータルにつながらないので、状態を`stale`と報告し、架空の掲示を表示します。いちばん大きい添付ファイルは`MAX_BINARY_BYTES`の標準値を超えています。そのためバイナリでは取得を断られ、base64で多数に分割した形でだけ取得できます。
 
-At the end, in the same shell, remove the connection, the container, and the invented notices:
+終わったら、同じシェルで、接続の設定、コンテナ、架空の掲示を消します。
 
 ```sh
 claude mcp remove notices-check
@@ -167,21 +169,21 @@ rm -f "$SECRETS_DIR"/{portal_user_id,portal_password,mcp_token} && rmdir "$SECRE
 unset COMPOSE_PROJECT_NAME HOST_ADDRESS HOST_PORT ARCHIVE_PATH PORTAL_BASE_URL SECRETS_DIR
 ```
 
-`--volumes` deletes the archive of the project that is named in the first line above. In a shell without these variables it would delete your real archive.
+`--volumes`は、最初の行で名前を付けたプロジェクトの保管データを消します。これらの変数を設定していないシェルで実行すると、本番の保管データが消えます。
 
-## Operation
+## 運用
 
-### What the archive holds
+### 保管データの中身
 
-The archive contains your personal notices and attachments. It is not encrypted; use an encrypted disk. It contains no credentials. After the portal has rejected them, it holds a salted check value, by which the server notices that they were changed.
+保管データには、個人宛を含む掲示と添付ファイルが入っています。暗号化されないので、暗号化したディスクを使ってください。認証情報は入っていません。ただし、ポータルに認証情報を拒否された後は、認証情報が変わったことに気づくための、ソルト付きの照合値が入ります。
 
-### Logs
+### ログ
 
-`docker compose logs` shows for every call the time, the tool, the number of results, and error codes, but no titles, texts, file names, or addresses.
+`docker compose logs`には、呼び出しごとに時刻、ツール名、結果の件数、エラーコードが出ます。題名、本文、ファイル名、アドレスは出ません。
 
-### Backup
+### バックアップ
 
-Stop the server, so that the copy is consistent. This can take up to 75 seconds, because a running call first makes its notices unread again. For the volume that Docker manages:
+データが食い違わないよう、サーバーを止めてからコピーします。実行中の呼び出しがあると、先に掲示を未読へ戻すため、停止に最長75秒かかることがあります。Dockerが管理するボリュームの場合は次のとおりです。
 
 ```sh
 docker compose stop
@@ -190,9 +192,9 @@ docker compose stop
 docker compose start
 ```
 
-With `ARCHIVE_PATH`, put this path in place of `notices-mcp_archive`, here and when restoring. The backup contains your notices without encryption, so store it encrypted.
+`ARCHIVE_PATH`を設定している場合は、ここでも復元のときも、`notices-mcp_archive`をそのパスに置き換えます。バックアップの中の掲示は暗号化されていないので、暗号化して保存してください。
 
-To restore it into an empty archive:
+空の保管場所に復元するには、次のようにします。
 
 ```sh
 docker compose down
@@ -201,43 +203,43 @@ docker run --rm -i -v notices-mcp_archive:/data python:3.14-slim-trixie \
 docker compose up -d
 ```
 
-`docker compose down -v` deletes the volume and with it the archive.
+`docker compose down -v`を実行すると、ボリュームと一緒に保管データも消えます。
 
-### Alert `archive_capacity`: the archive is full
+### 警告 `archive_capacity`: 保管場所がいっぱい
 
-The server stops archiving, deletes nothing, and still returns new notices directly from the portal. The alert tells the usage and the limit.
+サーバーは新しい保管を止めますが、保管済みのものは消しません。新しい掲示は、引き続きポータルから直接取得して返します。使用量と上限は警告に書かれています。
 
-- If the limit is reached, check with `df -h` that the disk has enough space, raise `ARCHIVE_LIMIT_MB` in `.env`, and run `docker compose up -d`.
-- If the disk is full, free some space; the server notices it. To move the archive instead, stop the server, copy the archive to the new directory with `sudo cp -a`, which keeps the owner, set `ARCHIVE_PATH`, and run `docker compose up -d`.
+- 上限に達した場合は、`df -h`でディスクの空きを確かめ、`.env`の`ARCHIVE_LIMIT_MB`を増やして`docker compose up -d`を実行します。
+- ディスクがいっぱいの場合は、空きを作ります。空きができると、サーバーは自動で保管を再開します。保管場所を移すときは、サーバーを止め、所有者を保つ`sudo cp -a`で新しいディレクトリにコピーし、`ARCHIVE_PATH`を設定して`docker compose up -d`を実行します。
 
-Notices that were fetched meanwhile are archived when they are requested again while they are on the portal.
+保管を止めている間に取得した掲示は、ポータルに残っているうちにもう一度取得すると保管されます。
 
-### Alert `login_stopped`: the portal rejected the credentials
+### 警告 `login_stopped`: ポータルが認証情報を拒否した
 
-After one rejection the server does not log in any more, also after a restart, so that the account is not locked. Archived notices stay available. First check in a browser that you can log in.
+アカウントがロックされないよう、サーバーは一度拒否されるとログインをやめます。再起動しても再開しません。保管済みの掲示は引き続き読めます。まず、ブラウザでログインできるかを確かめてください。
 
-- If the user ID or the password was wrong or has changed, repeat the commands from `for` to `chmod` of step 1 of the setup, and run `docker compose up -d --force-recreate`. The server notices the change and logs in again.
-- If they are right, for example because the portal had a problem, clear the stop while the server is running:
+- ユーザーIDかパスワードが間違っていた場合や変わった場合は、セットアップの手順1の`for`から`chmod`までをもう一度実行し、`docker compose up -d --force-recreate`を実行します。サーバーは変更に気づき、ログインを再開します。
+- ポータル側の不具合などで、認証情報が正しい場合は、サーバーを動かしたまま停止を解除します。
 
   ```sh
   docker compose exec notices-mcp python -m notices_mcp clear-login-stop
   ```
 
-### Alert `archive_write_failed`
+### 警告 `archive_write_failed`: 保管データに書き込めない
 
-Something could not be written. Check with `df -h` and `docker compose logs`, and with `ARCHIVE_PATH` also that the directory belongs to user 10001.
+`df -h`と`docker compose logs`を確かめてください。`ARCHIVE_PATH`を設定している場合は、ディレクトリの所有者がユーザー10001かどうかも確かめます。
 
-### Alert `survey_reminder`
+### 警告 `survey_reminder`: 未回答のアンケートがある
 
-The portal reminds you of unanswered surveys at login. Answer them in the browser; the server never does.
+ログイン時に、ポータルが未回答のアンケートを知らせています。ブラウザで回答してください。サーバーが回答することはありません。
 
-### Update
+### 更新
 
-Make a backup, get the new version of the project, and run `docker compose up -d --build`. The archive stays.
+バックアップを取り、プロジェクトの新しい版を取得して、`docker compose up -d --build`を実行します。保管データは残ります。
 
-## Development
+## 開発
 
-Requires [uv](https://docs.astral.sh/uv/). It installs the right Python version.
+[uv](https://docs.astral.sh/uv/)が必要です。対応する版のPythonはuvがインストールします。
 
 ```sh
 uv sync
@@ -247,4 +249,4 @@ uv run ruff format --check
 uv run pyright
 ```
 
-Tests never contact a real portal.
+テストが実際のポータルに接続することはありません。

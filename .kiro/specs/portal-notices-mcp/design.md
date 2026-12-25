@@ -138,7 +138,8 @@ docker-compose.yml
 .dockerignore          # Same exclusions for the image
 pyproject.toml
 uv.lock
-README.md              # Operating instructions
+README.md              # Operating instructions in Japanese
+README.en.md           # The same in English
 ```
 
 ### Modified Files
@@ -638,7 +639,7 @@ Tests run against `fake_portal.py`, which imitates login, tokens, expiry, unread
 - **Image**: multi-stage build from `uv.lock`, user `10001`, no secrets, `tools/` and `tests/` excluded.
 - **Compose**: port `${HOST_ADDRESS:-127.0.0.1}:${HOST_PORT:-8765}:8000`, `read_only`, `cap_drop: ALL`, `no-new-privileges`, `tmpfs` on `/tmp`, `restart: unless-stopped`, `stop_grace_period: 75s`, health check on `/healthz`, log rotation. The archive is a named volume by default; `ARCHIVE_PATH` replaces it with a host directory.
 - **Secret files**: Compose mounts them with the owner and mode of the host file. The README therefore uses a directory with mode 0700 that holds files with mode 0444, readable by user 10001 inside the container.
-- **README**: setup, creating the token, an nginx example with a proxy read timeout above `RESPONSE_TIME_SECONDS`, connector registration with the `Authorization` header, backup (stop, copy the volume, start), raising the capacity limit, clearing a login stop, and the statement that only one portal is supported and tested. It does not name the university.
+- **README**: in Japanese (`README.md`) and English (`README.en.md`) with the same commands, which a test compares. It has the setup, creating the token, an nginx example with a proxy read timeout above `RESPONSE_TIME_SECONDS`, connector registration with the `Authorization` header, backup (stop, copy the volume, start), raising the capacity limit, clearing a login stop, and the statement that only one portal is supported and tested. It does not name the university.
 - The development user cannot use Docker, so the Administrator runs the container tests or grants access.
 
 ## Open Questions and Risks
