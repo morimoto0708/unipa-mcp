@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx2
 import pytest
 from fake_portal import FakeNotice, FakePortal
-from support import Desk, failures, listed, opened, texts
+from support import Desk, before_request, failures, listed, opened, texts
 
 from notices_mcp.archive import Limits
 from notices_mcp.board import UnreadMode
@@ -20,15 +20,8 @@ def read_notice(
     return FakeNotice(title, body, unread=False, attachments=files or {})
 
 
-def on_open(portal: FakePortal, number: int, act: Callable[[], None]) -> None:
-    """Do something once, just before the portal opens the notice at this position."""
-
-    def check(request: httpx2.Request) -> None:
-        if f"source=funcForm%3Aopen%3A{number}&".encode() in request.content + b"&":
-            portal.before_answer = None
-            act()
-
-    portal.before_answer = check
+def on_open(portal: FakePortal, number: int, act: Callable[[], object]) -> None:
+    before_request(portal, f"source=funcForm%3Aopen%3A{number}", act)
 
 
 def test_a_new_notice_is_fetched_archived_and_then_served_from_the_archive(tmp_path: Path) -> None:

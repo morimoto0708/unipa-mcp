@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import httpx2
 from fake_portal import BASE_URL, PASSWORD, USER_ID, FakeNotice, FakePortal
 from pydantic import SecretStr
 
@@ -54,6 +55,7 @@ class FakeClock:
 
     async def sleep(self, seconds: float) -> None:
         self.elapsed += seconds
+        await asyncio.sleep(0)  # let others run, as a real wait does
 
 
 class Bench:
@@ -123,7 +125,7 @@ class Desk(Bench):
 
 def run[B: Bench](bench: B, scenario: Callable[[B], Awaitable[None]]) -> None:
     async def main() -> None:
-        async with bench.session:
+        async with asyncio.timeout(10), bench.session:  # a test that waits in vain fails
             await scenario(bench)
 
     asyncio.run(main())
@@ -146,3 +148,14 @@ def opened(portal: FakePortal) -> list[str]:
     """The entries of the list that were opened, in order."""
     names = [request.fields.get("javax.faces.source", "") for request in portal.requests]
     return [name for name in names if name.startswith("funcForm:open:")]
+
+
+def before_request(portal: FakePortal, part: str, act: Callable[[], object]) -> None:
+    """Do something once, just before the portal answers a request that contains `part`."""
+
+    def check(request: httpx2.Request) -> None:
+        if part.encode() in request.content:
+            portal.before_answer = None
+            act()
+
+    portal.before_answer = check

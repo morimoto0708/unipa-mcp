@@ -189,10 +189,11 @@ sequenceDiagram
         S->>A: write restore journal
         S->>B: open detail
         S->>B: download attachments
-        S->>B: restore unread
         S->>A: commit version
     end
-    S->>B: confirm unread states
+    S->>B: fetch fresh list
+    S->>B: restore every opened notice
+    S->>B: fetch list again to confirm
     S->>A: clear confirmed journal entries
     S-->>T: notices and failures
 ```
@@ -201,7 +202,8 @@ Key decisions:
 - **Fresh list first.** Element IDs follow display order, so a notice is opened only from a list fetched in the same call. After opening, the title on the detail page must equal the title of the list entry; otherwise the content is discarded with `identity_mismatch`.
 - **Restore is never skipped.** The portal work runs in a task owned by the server, not by the request, so a cancelled call or a disconnect does not stop it before restoration. It is still bounded by the call's deadline.
 - **Restore journal.** An entry is written before opening an unread notice and removed after the state is confirmed. Leftover entries are handled at startup, which covers a crash because the container restarts by itself, and first in every later portal call. This is the only portal access that no tool call asked for, and it obeys the same limits.
-- **One confirmation.** The list is fetched once more after all restorations to confirm them. A notice that is not unread again is reported as `unread_not_restored`.
+- **One restoration for the whole call.** All opened notices are restored together at the end, from one fresh list, because each fresh list costs up to four requests. The list is then fetched once more to confirm them. A notice that is not unread again is reported as `unread_not_restored`, also by `list_notices`.
+- **Like notices after a crash.** The journal holds only the list key. If more notices with that key are read than were opened here, nobody can tell which one the Student has read. Then nothing is changed, the notice is reported once, and the entry is removed.
 - **Reserve.** Before each opening or download, `NoticeService` checks that enough of the hourly limit and of the time remains for restoration and confirmation. If not, it starts nothing new.
 - With `UNAVAILABLE`, unread notices are not opened.
 - `get_attachment` for an attachment that is not archived uses this same flow, because it has to open the notice.
@@ -485,6 +487,8 @@ class NoticeService:
     async def get_notices(self, query: NoticeQuery) -> NoticeResult: ...
     async def get_attachment(self, query: AttachmentQuery) -> AttachmentResult: ...
     def alerts(self) -> list[Alert]: ...
+    def restore_leftovers(self) -> None: ...                 # called at startup
+    async def finish(self) -> None: ...                      # waits for running portal work
 ```
 - **State in memory**: the latest snapshots (at most 8, for 30 minutes), provisional identifiers, and notices that were fetched but could not be archived (at most 50). Everything else is in `Archive`. After a restart, these identifiers and cursors are answered with an instruction to call `list_notices` or `get_notices` again.
 - **List check**: concurrent `list_notices` calls await one shared task.

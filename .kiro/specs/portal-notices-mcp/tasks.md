@@ -184,7 +184,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 3.3, 3.5, 3.8_
   - _Boundary: NoticeService_
   - _Requirements: 3.5, 3.6, 3.7, 3.8, 3.10, 5.1, 6.1, 6.3, 6.8, 6.9, 7.4_
-- [ ] 4.4 Keep unread notices unread, also after cancellation and crashes
+- [x] 4.4 Keep unread notices unread, also after cancellation and crashes
   - Record the intention before opening, restore, confirm with one more list, and report notices that could not be confirmed
   - Run portal work independently of the request, and complete leftover restorations at startup and before other portal work
   - Done when a notice is unread again after a cancelled call, a failed restoration followed by another call, and a killed process followed by a restart
