@@ -17,6 +17,8 @@ from notices_mcp.models import PageStructureError
 USER_ID_FIELD = "loginForm:userId"
 PASSWORD_FIELD = "loginForm:password"  # noqa: S105  the name of the field, not a password
 
+ALL_TAB = "全表示"
+
 _TOKEN_FIELDS = (
     "rx-token",
     "rx-loginKey",
@@ -28,6 +30,7 @@ _TRANSITION_CALL = re.compile(r"\bautoTransition\(\s*\)\s*;")
 _TRANSITION_SOURCE = re.compile(
     r'\bautoTransition\s*=\s*function\s*\(\)\s*\{\s*PrimeFaces\.ab\(\{s:"(headerForm:[\w:-]+)"'
 )
+_TOTAL = re.compile(r"全\s*(\d+)\s*件")
 _MENU_ID = re.compile(r"'menuForm:mainMenu_menuid'\s*:\s*'([^']+)'")
 
 
@@ -44,6 +47,14 @@ class FormState:
 
     action: str
     fields: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class ListTab:
+    """One tab of the notice list. The portal shows only the newest notices of a long tab."""
+
+    shown: int
+    total: int | None
 
 
 def classify(html: str, *, after_login: bool) -> PageKind:
@@ -73,13 +84,21 @@ def login_form(html: str) -> FormState:
     form = _require(_parse(html), "form#loginForm")
     for name in (USER_ID_FIELD, PASSWORD_FIELD):
         _require(form, f'input[name="{name}"]')
-    fields: dict[str, str] = {}
-    for control in form.select("input[name][value], button[name]"):
-        name = _attribute(control, "name")
-        unchecked = control.get("type") in ("checkbox", "radio") and not control.has_attr("checked")
-        if name not in (USER_ID_FIELD, PASSWORD_FIELD) and not unchecked:
-            fields[name] = str(control.get("value") or "")
+    fields = _successful_controls(form)
+    for button in form.select("button[name]"):
+        fields[_attribute(button, "name")] = str(button.get("value") or "")
+    for name in (USER_ID_FIELD, PASSWORD_FIELD):
+        del fields[name]
     return FormState(_attribute(form, "action"), fields)
+
+
+def browser_fields(html: str, form: str) -> dict[str, str]:
+    """All fields of a form as a browser sends them, without its buttons.
+
+    The list holds the read state of every notice in checkboxes. In a form, a checkbox that
+    is left out means switched off, so requests from the list must carry all of them.
+    """
+    return _successful_controls(_require(_parse(html), f"form#{form}"))
 
 
 def menu_id(html: str, label: str) -> str:
@@ -133,6 +152,61 @@ def requested_transition(html: str) -> dict[str, str] | None:
         if source := _TRANSITION_SOURCE.search(script):
             return _trigger(source[1], execute=source[1])
     raise PageStructureError("automatic transition")
+
+
+def list_tabs(html: str) -> dict[str, ListTab]:
+    """How many notices each tab of the list shows and how many it has, by its label."""
+    tabs: dict[str, ListTab] = {}
+    for label, panel in _tab_panels(html).items():
+        count = panel.select_one("div.keijiKensu")
+        total = _TOTAL.search(count.get_text()) if count else None
+        shown = len(panel.select("div.ui-scrollpanel > div.alignRight"))
+        tabs[label] = ListTab(shown, int(total[1]) if total else None)
+    return tabs
+
+
+def show_all(html: str) -> dict[str, str] | None:
+    """The fields that make the list show all notices, or None if it already does."""
+    panels = _tab_panels(html)
+    if ALL_TAB not in panels:
+        raise PageStructureError("tab of all notices")
+    for button in panels[ALL_TAB].select("div.keijiKensu button[name]"):
+        if button.get_text(strip=True) == "すべて表示する":
+            return {
+                **browser_fields(html, "funcForm"),
+                "funcForm:tabArea_activeIndex": str(list(panels).index(ALL_TAB)),
+                **_trigger(_attribute(button, "name"), execute="@all"),
+            }
+    return None
+
+
+def _tab_panels(html: str) -> dict[str, Tag]:
+    area = _require(_parse(html), r"#funcForm\:tabArea")
+    labels = [label.get_text(strip=True) for label in area.select(":scope > ul > li")]
+    panels = area.select(":scope > div.ui-tabs-panels > div")
+    if len(labels) != len(panels):
+        raise PageStructureError("tabs of the notice list")
+    return dict(zip(labels, panels, strict=True))
+
+
+def _successful_controls(form: Tag) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for control in form.select("input[name], select[name], textarea[name]"):
+        kind = control.get("type")
+        if control.has_attr("disabled") or kind in ("submit", "button", "image", "reset", "file"):
+            continue
+        name = _attribute(control, "name")
+        if control.name == "select":
+            options = control.select("option[selected]") or control.select("option")
+            if options:
+                fields[name] = str(options[0].get("value", options[0].get_text(strip=True)))
+        elif control.name == "textarea":
+            fields[name] = control.get_text()
+        elif kind not in ("checkbox", "radio"):
+            fields[name] = str(control.get("value") or "")
+        elif control.has_attr("checked"):
+            fields[name] = str(control.get("value", "on"))
+    return fields
 
 
 def _trigger(source: str, *, execute: str) -> dict[str, str]:

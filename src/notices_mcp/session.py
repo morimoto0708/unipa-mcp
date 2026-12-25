@@ -41,6 +41,7 @@ from notices_mcp.pages import (
 
 _MAX_REDIRECTS = 5
 _MAX_REMINDERS = 3
+_PAGE_TYPES = ("text/html", "text/xml", "application/xhtml+xml")
 _REQUEST_TIMEOUT = 30.0
 _LOGIN_PAUSE = 300.0
 _LOGIN_STOP_KEY = "login_stop"
@@ -150,7 +151,7 @@ class PortalSession:
         fields = {**page.fields, request.form: request.form, **request.fields}
         async with self._request("POST", page.action, fields, call) as response:
             media_type = response.headers.get("content-type", "").partition(";")[0].strip()
-            if media_type == "text/html" and "content-disposition" not in response.headers:
+            if media_type in _PAGE_TYPES and "content-disposition" not in response.headers:
                 await response.aread()
                 self._check_page(response.text, call)
                 self._page = form_state(response.text)  # the portal has moved on to this page

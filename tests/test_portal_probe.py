@@ -1,8 +1,9 @@
 import stat
 from pathlib import Path
 
+import httpx2
 import pytest
-from fake_portal import BASE_URL, PASSWORD, USER_ID, FakeNotice, FakePortal
+from fake_portal import BASE_URL, PASSWORD, SHOW_ALL, USER_ID, FakeNotice, FakePortal
 from portal_probe import (
     ProbeResult,
     UnsafeReportError,
@@ -43,7 +44,9 @@ def test_the_report_shows_the_structure_but_no_text_or_value(tmp_path: Path) -> 
 
 def test_repeated_rows_are_summarized(tmp_path: Path) -> None:
     report = run(FakePortal(NOTICES), tmp_path / "out").report.read_text()
-    assert report.count("div.alignRight") == 4  # three rows and the summary
+    # Three rows and the summary, for the first 15 entries and for all 21.
+    assert report.count("div.alignRight") == 8
+    assert "12 more" in report
     assert "18 more" in report
 
 
@@ -81,12 +84,37 @@ def test_the_probe_passes_a_survey_reminder(tmp_path: Path) -> None:
     assert "marker" not in result.report.read_text()
 
 
+def test_all_notices_are_shown_and_stay_unread(tmp_path: Path) -> None:
+    notices = [FakeNotice(f"a{number}", unread=number % 2 == 0) for number in range(20)]
+    notices += [FakeNotice("a0"), FakeNotice("a0", posted_on="2026/04/02")]
+    portal = FakePortal(notices)
+    before = [notice.unread for notice in notices]
+    result = run(portal, tmp_path / "out")
+    assert result.problem is None
+    assert [notice.unread for notice in notices] == before
+    report = result.report.read_text()
+    assert "全表示: 15 of 22 shown, then 22 of 22" in report
+    assert "未読: 12 in total, then 12" in report
+    assert "entries that share title and date with another: 2" in report
+
+
+def test_a_changed_number_of_unread_notices_is_a_problem(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice(f"a{number}") for number in range(20)])
+
+    def read_one(request: httpx2.Request) -> None:
+        if SHOW_ALL.encode() in request.content.replace(b"%3A", b":"):
+            portal.notices[-1].unread = False
+
+    portal.before_answer = read_one
+    assert "unread" in (run(portal, tmp_path / "out").problem or "")
+
+
 def test_no_notice_is_opened_or_changed(tmp_path: Path) -> None:
     portal = FakePortal([FakeNotice("a", unread=True), FakeNotice("b", unread=False)])
     run(portal, tmp_path / "out")
     assert [notice.unread for notice in portal.notices] == [True, False]
     fields = {name for request in portal.requests for name in request.fields}
-    assert not {name for name in fields if name.startswith("funcForm")}
+    assert not {name for name in fields if name.startswith("funcForm")}  # nothing more to show
 
 
 def test_files_are_private_and_raw_pages_stay_in_the_output_directory(tmp_path: Path) -> None:
@@ -112,11 +140,11 @@ def test_a_failed_run_still_reports_the_pages_it_saw(tmp_path: Path, problem: st
 
 def test_rejected_credentials_are_not_sent_again_by_the_next_run(tmp_path: Path) -> None:
     portal = FakePortal()
-    portal.password = "other"
+    portal.password = "changed-secret"
     for _ in range(2):
         assert run(portal, tmp_path / "out").problem is not None
     assert portal.login_attempts == 1
-    assert run(portal, tmp_path / "out", password="other").problem is None
+    assert run(portal, tmp_path / "out", password="changed-secret").problem is None
 
 
 def test_requests_of_earlier_runs_count_toward_the_hourly_limit(tmp_path: Path) -> None:

@@ -59,6 +59,27 @@ Earlier findings (delivery of attachments, login page of the target portal, comp
   - Redrawn pages repeat the token fields; all copies on one page have the same value.
 - **Implications**: A page can ask the browser to move on by script. The session follows this after the reminder. If another action returns its own page unchanged, look for `autoTransition()` first.
 
+### Third run on the real portal: the notice list
+- **Context**: Same day. The reminder was passed and the notice list opened. The Student allowed the raw output of this run to be read; titles were not copied anywhere.
+- **Findings**:
+  - After the transition the portal sends the full top page with the menu, labeled `text/xml`. The other pages are `text/html`.
+  - The list has the tabs グループ, 全表示, 授業, 時間割変更, 既読, 未読, 新着, 重要, 申込, and フラグつき. A tab shows at most 15 entries, a group in グループ at most 5, and `div.keijiKensu` holds the total as 全N件.
+  - 全表示 has 89 entries. That equals 既読 (27) plus 未読 (62), and also the sum of all groups, so it contains everything.
+  - The rest of a tab appears after its button すべて表示する, which sends the whole form.
+  - An entry has the category, the title in a link, and one date without a time (`YYYY/MM/DD`) after the link. The default order is 掲示開始日時. There is no permanent ID: the element IDs only count the position.
+  - Unread is shown twice: the link has the class `fontBold`, and the second checkbox is checked. Both agree in all entries and with the tabs 既読 and 未読. The first checkbox is checked when **no** flag is set. An important entry lacks `hiddenStyle` on `i.iconColorAttention`.
+  - No two of the visible entries share title and date. The entries that were not visible are unknown.
+- **Implications**: All requests that send `funcForm` from the list must carry all of its fields (`pages.browser_fields`), because a missing checkbox means switched off in a form and could mark notices as read. This follows from how forms work; it was not tried on the portal. `get-unipa` leaves the checkboxes out.
+
+### Gate results
+| Gate | Result | Decision |
+|------|--------|----------|
+| G1 | Login and list work over HTTP; detail open | Continue |
+| G4 | No permanent ID | Go to G5 |
+| G5 | Posting date is shown | List key is title and date; ambiguity over all entries is checked in the next run |
+| G6 | One tab holds all notices | Read 全表示 only |
+| G7 | 15 entries at first, total shown | Send すべて表示する and compare with the total; the next run confirms it |
+
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
 - **Findings**: Nothing usable; results were about other products.

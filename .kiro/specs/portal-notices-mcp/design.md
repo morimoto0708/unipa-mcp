@@ -407,7 +407,8 @@ class NoticeBoard:
                  ) -> AbstractAsyncContextManager[DownloadStream]: ...
     async def restore_unread(self, entry: ListEntry, call: CallContext) -> None: ...
 ```
-- `PortalList.complete` is true only if every tab and page was read and the entry count equals the displayed total, when there is one.
+- `PortalList.complete` is true only if every tab and page was read and the entry count equals the displayed total, when there is one. `fetch_list` opens the list, sends すべて表示する of the tab 全表示 if it is there, and compares with 全N件.
+- Every request that sends `funcForm` from the list carries `pages.browser_fields`. The checkboxes of the list hold the read state of each notice, and in a form a missing one means switched off.
 - Allowed portal writes are login and `restore_unread`. `NoticeBoard` has no other state-changing operation, and `restore_unread` is refused for a notice that was read before the call.
 
 ### Domain and Data

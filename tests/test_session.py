@@ -320,10 +320,12 @@ def test_a_download_is_streamed_with_its_size() -> None:
     run(Bench(), scenario)
 
 
-def test_a_page_instead_of_a_file_is_an_expiry_or_a_failure() -> None:
+@pytest.mark.parametrize("media_type", ["text/html", "text/xml", "application/xhtml+xml"])
+def test_a_page_instead_of_a_file_is_an_expiry_or_a_failure(media_type: str) -> None:
     async def scenario(bench: Bench) -> None:
         call = bench.call()
         await bench.session.open_page(NOTICES, call)
+        bench.portal.page_type = media_type
         with pytest.raises(PortalUnavailable):
             async with bench.session.download(DownloadRequest("funcForm", {}), call):
                 pytest.fail("a page was taken for a file")

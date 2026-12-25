@@ -69,6 +69,13 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Depends: 2.6_
   - _Boundary: Pages, PortalSession, Probe_
   - _Requirements: 1.11, 1.13, 7.5_
+- [x] 2.11 Show all entries of the notice list in the probe
+  - Send the list form with all of its fields, as a browser does, and report the totals of each tab before and after
+  - Recognize a page that the portal labels as XML, so that it is never taken for a file
+  - Done when the probe reaches all entries of a long list in the fake portal, no notice changes its read state, and a changed total is reported
+  - _Depends: 2.10_
+  - _Boundary: Pages, PortalSession, Probe_
+  - _Requirements: 2.2, 7.1, 7.5_
 - [ ] 2.7 Record the list results from the real portal
   - The Student runs the probe and shares only the redacted report; the agent never sees the raw pages
   - Decide gates G4 to G7 and the list part of G1: permanent identifier, posting date, tabs, pages, and the displayed total
@@ -269,4 +276,6 @@ The name and address of the university stay in git-ignored files. They must not 
 - `PortalSession.submit` and `download` raise `SessionExpired` on the first expiry of a call and `SessionFailed` on the second; the caller starts again from `open_page`.
 - The probe keeps the hourly limit and a login stop in `probe-output/state.json`, apart from the server's archive. Do not read `probe-output/` except the report that the Student shares, unless the Student allows it for that run.
 - The portal may answer an action with the same page and a script call `autoTransition();`; the next page then needs one more request, see `requested_transition`.
+- Requests that send `funcForm` from the notice list must carry `browser_fields`; a checkbox that is left out means switched off and could mark notices as read.
+- `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

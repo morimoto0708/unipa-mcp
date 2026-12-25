@@ -23,6 +23,8 @@ _NOTICES_MENU_ID = "2_0_1"
 _REMINDER_PATH = "/uprx/up/reminder.xhtml"
 REMINDER_BUTTON = "funcForm:j_idt167"
 TRANSITION = "headerForm:j_idt109"
+SHOW_ALL = "funcForm:tabArea:1:j_idt414"
+_FIRST_ROWS = 15
 
 
 @dataclass
@@ -32,6 +34,7 @@ class FakeNotice:
     sender: str = "marker-sender"
     category: str = "お知らせ"
     unread: bool = True
+    posted_on: str = "2026/04/01"
     attention: bool = False
     attachments: dict[str, bytes] = field(default_factory=dict[str, bytes])
 
@@ -49,6 +52,7 @@ class _Session:
     path: str = _TOP_PATH
     reminders: int = 0
     confirmed: bool = False
+    all_shown: bool = False
 
 
 class FakePortal:
@@ -56,6 +60,7 @@ class FakePortal:
         self.notices = notices or []
         self.password = PASSWORD
         self.maintenance = False
+        self.page_type = "text/html"  # the real portal sometimes labels a page text/xml
         self.sessions_never_work = False
         self.unknown_page_after_login = False
         self.survey_reminders = 0  # shown one after the other after each login
@@ -77,6 +82,12 @@ class FakePortal:
     # --- Routing ---------------------------------------------------------------------------
 
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
+        response = self._answer(request)
+        if response.headers.get("content-type", "").startswith("text/html"):
+            response.headers["content-type"] = f"{self.page_type};charset=UTF-8"
+        return response
+
+    def _answer(self, request: httpx2.Request) -> httpx2.Response:
         fields = dict(parse_qsl(request.content.decode(), keep_blank_values=True))
         self.requests.append(RecordedRequest(request.method, request.url, fields))
         if self.before_answer:
@@ -125,10 +136,19 @@ class FakePortal:
             return self._top_page(session)
         if fields.get("menuForm:mainMenu_menuid") == _NOTICES_MENU_ID:
             session.path = _NOTICES_PATH
-            return self._portal_page(session, self._notice_list())
+            session.all_shown = False
+            return self._portal_page(session, self._notice_list(session))
+        if SHOW_ALL in fields:
+            for number, notice in enumerate(self.notices[:_FIRST_ROWS]):
+                # A missing checkbox counts as switched off, as in any form.
+                notice.unread = f"funcForm:unread:{number}_input" in fields
+            session.all_shown = True
+            return self._portal_page(session, self._notice_list(session))
         if "headerForm:logo" in fields:
             return self._top_page(session)
         for name in fields:
+            if name.endswith("_input"):
+                continue
             match name.split(":"):
                 case ["funcForm", "file", notice, position]:
                     return self._file(int(notice), int(position))
@@ -138,7 +158,7 @@ class FakePortal:
                 case ["funcForm", "unread", notice]:
                     opened = self.notices[int(notice)]
                     opened.unread = not opened.unread
-                    return self._portal_page(session, self._notice_list())
+                    return self._portal_page(session, self._notice_list(session))
                 case _:
                     pass
         return self._top_page(session)
@@ -180,22 +200,42 @@ class FakePortal:
 <nav id="mainMenu">{item if menu else ""}</nav>
 <form id="funcForm" method="post" action="{session.path}">{content}</form>""")
 
-    def _notice_list(self) -> str:
-        rows = "".join(self._row(number, notice) for number, notice in enumerate(self.notices))
-        return f"""<div class="ui-tabs-panels"><div role="tabpanel"></div>
-<div role="tabpanel"><div class="ui-scrollpanel">{rows}</div></div></div>"""
+    def _notice_list(self, session: _Session) -> str:
+        """The list as recorded from the real portal, with three of its tabs."""
+        shown = self.notices if session.all_shown else self.notices[:_FIRST_ROWS]
+        rows = "".join(self._row(number, notice) for number, notice in enumerate(shown))
+        more = f"""<button type="submit" id="{SHOW_ALL}" name="{SHOW_ALL}"
+ onclick="PrimeFaces.ab({{s:&quot;{SHOW_ALL}&quot;,u:&quot;funcForm&quot;}});return false;"
+><span class="ui-button-text">すべて表示する</span></button>"""
+        if len(shown) == len(self.notices):
+            more = ""
+        unread = sum(notice.unread for notice in self.notices)
+        everything = f"""<div class="ui-scrollpanel">{rows}</div>
+<div class="keijiKensu">全{len(self.notices)}件{more}</div>"""
+        return f"""<input type="hidden" name="funcForm" value="funcForm">
+<input type="text" name="funcForm:keyword">
+<div class="ui-tabs" id="funcForm:tabArea"><ul>
+<li><a>グループ</a></li><li><a>全表示</a></li><li><a>未読</a></li><li><a>申込</a></li></ul>
+<div class="ui-tabs-panels"><div role="tabpanel"></div>
+<div role="tabpanel">{everything}</div>
+<div role="tabpanel"><div class="keijiKensu">全{unread}件</div></div>
+<div role="tabpanel"></div></div>
+<input type="hidden" name="funcForm:tabArea_activeIndex" value="0"></div>"""
 
     @staticmethod
     def _row(number: int, notice: FakeNotice) -> str:
-        attention = '<i class="iconColorAttention"></i>' if notice.attention else ""
+        hidden = "" if notice.attention else "hiddenStyle"
         checked = "checked" if notice.unread else ""
         target = f"funcForm:open:{number}"
-        return f"""<div class="alignRight">{attention}
-<span class="inlineBlock"><div type="button"><input type="checkbox" id="funcForm:flag:{number}">
-</div></span><span class="inlineBlock"><div type="button">
-<input type="checkbox" id="funcForm:unread:{number}" {checked}></div></span>
-<a id="{target}" onclick="PrimeFaces.ab({{s:&quot;{target}&quot;,p:&quot;{target}&quot;}});"
->{escape(notice.title)}</a></div>"""
+        return f"""<div class="alignRight"><dl class="keiji" id="keiji">
+<i class="iconColorAttention {hidden}"></i><span class="keijiCategory">{notice.category}</span>
+<a class="ui-commandlink" id="{target}" href="#"
+ onclick="PrimeFaces.ab({{s:&quot;{target}&quot;,p:&quot;{target}&quot;}});return false;"
+>{escape(notice.title)}</a> {notice.posted_on}</dl>
+<span class="inlineBlock"><div type="button"><input type="checkbox" checked
+ id="funcForm:flag:{number}_input" name="funcForm:flag:{number}_input"></div>
+<div type="button"><input type="checkbox" {checked}
+ id="funcForm:unread:{number}_input" name="funcForm:unread:{number}_input"></div></span></div>"""
 
     def _detail(self, number: int) -> str:
         notice = self.notices[number]

@@ -1,15 +1,25 @@
 import pytest
-from fake_portal import REMINDER_BUTTON, TRANSITION, survey_reminder, transition_script
+from fake_portal import (
+    REMINDER_BUTTON,
+    SHOW_ALL,
+    TRANSITION,
+    survey_reminder,
+    transition_script,
+)
 
 from notices_mcp.models import PageStructureError
 from notices_mcp.pages import (
+    ListTab,
     PageKind,
+    browser_fields,
     classify,
     form_state,
+    list_tabs,
     login_form,
     menu_id,
     reminder_confirmation,
     requested_transition,
+    show_all,
 )
 
 TOKENS = """
@@ -161,6 +171,62 @@ def test_a_transition_outside_the_header_form_is_an_unexpected_structure() -> No
     script = transition_script(called=True).replace("headerForm:", "funcForm:")
     with pytest.raises(PageStructureError):
         requested_transition(PORTAL + script)
+
+
+def test_a_form_is_read_as_a_browser_would_send_it() -> None:
+    html = """<form id="funcForm"><input type="hidden" name="h" value="1"><input name="text">
+<input type="checkbox" name="on" checked><input type="checkbox" name="off">
+<input type="radio" name="r" value="1"><input type="radio" name="r" value="2" checked>
+<input name="disabled" value="x" disabled><textarea name="area">words</textarea>
+<select name="chosen"><option value="a">A<option value="b" selected>B</select>
+<select name="first"><option value="c">C<option value="d">D</select>
+<input type="submit" name="s" value="S"><button name="b">B</button></form>
+<form id="other"><input name="elsewhere" value="1"></form>"""
+    assert browser_fields(html, "funcForm") == {
+        "h": "1",
+        "text": "",
+        "on": "on",
+        "r": "2",
+        "area": "words",
+        "chosen": "b",
+        "first": "c",
+    }
+
+
+def _list(button: str = "", rows: int = 1) -> str:
+    row = '<div class="alignRight"><input type="checkbox" name="u" checked></div>'
+    return f"""<form id="funcForm"><div id="funcForm:tabArea"><ul><li><a>グループ</a></li>
+<li><a>全表示</a></li><li><a>申込</a></li></ul><div class="ui-tabs-panels"><div></div>
+<div><div class="ui-scrollpanel">{row * rows}</div>
+<div class="keijiKensu">全12件{button}</div></div>
+<div></div></div></div>
+<input type="hidden" name="funcForm:tabArea_activeIndex" value="0"></form>"""
+
+
+def test_each_tab_tells_how_many_notices_it_shows_and_has() -> None:
+    assert list_tabs(_list(rows=2)) == {
+        "グループ": ListTab(shown=0, total=None),
+        "全表示": ListTab(shown=2, total=12),
+        "申込": ListTab(shown=0, total=None),
+    }
+
+
+def test_showing_all_notices_sends_the_whole_form_and_the_button() -> None:
+    button = f'<button name="{SHOW_ALL}">すべて表示する</button>'
+    assert show_all(_list(button)) == {
+        "u": "on",
+        "funcForm:tabArea_activeIndex": "1",
+        "javax.faces.source": SHOW_ALL,
+        "javax.faces.partial.execute": "@all",
+        SHOW_ALL: SHOW_ALL,
+    }
+    assert show_all(_list()) is None
+
+
+def test_a_page_without_the_notice_tabs_is_an_unexpected_structure() -> None:
+    for html in (PORTAL, _list().replace("全表示", "別の名前")):
+        with pytest.raises(PageStructureError):
+            show_all(html)
 
 
 def test_a_login_form_without_its_input_fields_is_an_unexpected_structure() -> None:

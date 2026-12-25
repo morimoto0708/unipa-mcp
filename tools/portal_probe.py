@@ -3,6 +3,9 @@
 The Student runs this on their own machine. Raw pages stay in the output directory. The report
 keeps tags, identifiers, and the shape of texts; only the report may be shared.
 
+The probe opens no notice. It asks the list to show all entries, and compares the number of unread
+notices before and after.
+
 Like the server, the probe confirms the reminder of unanswered surveys if it appears after login.
 
     uv run python tools/portal_probe.py list
@@ -14,6 +17,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -29,7 +33,7 @@ from pydantic import SecretStr
 from notices_mcp.config import check_portal_url
 from notices_mcp.models import CallContext, Clock, Deadline, NoticesError
 from notices_mcp.pacer import Pacer, SystemClock
-from notices_mcp.pages import classify
+from notices_mcp.pages import ALL_TAB, ListTab, classify, list_tabs, requested_transition, show_all
 from notices_mcp.session import PortalPage, PortalSession
 
 OUTPUT = Path(__file__).resolve().parent.parent / "probe-output"
@@ -308,28 +312,67 @@ def probe_list(
         clock=clock,
         transport=recorder,
     )
-    problem = asyncio.run(_open_list(session, pacer, clock))
+    problem, summary = asyncio.run(_open_list(session, pacer, clock))
     for number, answer in enumerate(recorder.answers, 1):
         _write_private(output / f"list-{number:02}.html", answer.html)
-    report = "\n".join(_report(recorder.answers, problem)) + "\n"
+    report = "\n".join(_report(recorder.answers, problem, summary)) + "\n"
     host = httpx2.URL(base_url).host
     check_report(report, [user_id.get_secret_value(), password.get_secret_value(), host])
     _write_private(output / "report-list.txt", report)
     return ProbeResult(output / "report-list.txt", problem)
 
 
-async def _open_list(session: PortalSession, pacer: Pacer, clock: Clock) -> str | None:
+async def _open_list(
+    session: PortalSession, pacer: Pacer, clock: Clock
+) -> tuple[str | None, list[str]]:
     call = CallContext(Deadline.after(120, clock))
+    summary: list[str] = []
     try:
         async with session, pacer.lane(call.deadline):
-            await session.open_page(NOTICE_PAGE, call)
+            first = last = await session.open_page(NOTICE_PAGE, call)
+            if fields := show_all(first):
+                last = await session.submit("funcForm", fields, call)
+                if transition := requested_transition(last):
+                    last = await session.submit("headerForm", transition, call)
+            before, after = list_tabs(first), list_tabs(last)
+            summary = list(_summary(before, after, last))
     except NoticesError as error:
-        return f"{error.code}: {error}"
-    return None
+        return f"{error.code}: {error}", summary
+    everything = after.get(ALL_TAB, ListTab(0, None))
+    if {tab: count.total for tab, count in before.items()} != {
+        tab: count.total for tab, count in after.items()
+    }:
+        return "the number of notices, for example of unread ones, changed on the way", summary
+    if everything.total is not None and everything.shown != everything.total:
+        return "the list does not show all notices", summary
+    return None, summary
 
 
-def _report(answers: Sequence[_Answer], problem: str | None) -> Iterator[str]:
+def _summary(before: dict[str, ListTab], after: dict[str, ListTab], html: str) -> Iterator[str]:
+    for label, first in before.items():
+        last = after.get(label, ListTab(0, None))
+        name = shape(label)
+        if label == ALL_TAB:
+            yield (
+                f"{name}: {first.shown} of {first.total} shown, then {last.shown} of {last.total}"
+            )
+        else:
+            yield f"{name}: {first.total or 0} in total, then {last.total or 0}"
+    entries = Counter(
+        (link.get_text(strip=True), str(link.next_sibling).strip())
+        for link in BeautifulSoup(html, "html5lib").select(
+            "div.ui-tabs-panels > div:nth-of-type(2) div.ui-scrollpanel dl a.ui-commandlink"
+        )
+    )
+    shared = sum(count for count in entries.values() if count > 1)
+    yield f"entries that share title and date with another: {shared}"
+
+
+def _report(
+    answers: Sequence[_Answer], problem: str | None, summary: Iterable[str]
+) -> Iterator[str]:
     yield f"result: {problem or 'the notice list was opened'}"
+    yield from summary
     for number, answer in enumerate(answers, 1):
         kind = classify(answer.html, after_login=answer.method == "POST").value
         yield ""
