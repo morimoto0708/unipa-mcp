@@ -83,9 +83,15 @@ class DownloadStream:
         return self._response.aiter_bytes(64 * 1024)
 
 
-def clear_login_stop(store: StateStore) -> None:
-    """Allow logins again after the Administrator has dealt with a rejection."""
+def clear_login_stop(store: StateStore) -> bool:
+    """Allow logins again after the Administrator has dealt with a rejection.
+
+    Tells whether they were stopped.
+    """
+    if store.get(_LOGIN_STOP_KEY) is None:
+        return False
     store.set(_LOGIN_STOP_KEY, None)
+    return True
 
 
 class PortalSession:

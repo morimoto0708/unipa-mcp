@@ -174,7 +174,10 @@ def new_attachment_id() -> str:
 
 
 class Archive:
-    """Implements StateStore. One process opens it at a time."""
+    """Implements StateStore. One process opens it at a time.
+
+    Only with `beside_server` a second one may use it, and then only as a StateStore.
+    """
 
     def __init__(
         self,
@@ -183,6 +186,7 @@ class Archive:
         limits: Limits | None = None,
         *,
         free_space: Callable[[], int] | None = None,
+        beside_server: bool = False,
     ) -> None:
         self._clock = clock
         self._limits = limits or Limits()
@@ -199,7 +203,8 @@ class Archive:
         except BaseException:
             self._db.close()
             raise
-        shutil.rmtree(self._cache, ignore_errors=True)
+        if not beside_server:
+            shutil.rmtree(self._cache, ignore_errors=True)
         for path in (self._blobs, self._cache):
             path.mkdir(mode=0o700, exist_ok=True)
         self._stored_bytes = sum(path.stat().st_size for path in self._blobs.glob("*/*"))

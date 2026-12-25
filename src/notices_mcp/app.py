@@ -31,13 +31,13 @@ _FINISH_SECONDS = 20
 _logger = logging.getLogger(__name__)
 
 
-def open_archive(settings: Settings, clock: Clock) -> Archive:
+def open_archive(settings: Settings, clock: Clock, *, beside_server: bool = False) -> Archive:
     limits = Limits(
         archive_bytes=settings.archive_limit_mb * MEGABYTE,
         file_bytes=settings.max_archive_file_bytes,
         spool_bytes=settings.spool_limit_mb * MEGABYTE,
     )
-    return Archive(settings.archive_dir, clock, limits)
+    return Archive(settings.archive_dir, clock, limits, beside_server=beside_server)
 
 
 def create_app(

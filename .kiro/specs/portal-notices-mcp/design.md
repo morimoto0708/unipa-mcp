@@ -328,7 +328,7 @@ Signatures below are contracts. Domain types are frozen dataclasses in `models.p
 | `ARCHIVE_LIMIT_MB` | 1000 | 1 or more |
 | `SPOOL_LIMIT_MB` | 128 | 1 or more; temporary copies of attachments that are not archived |
 
-- `load_settings() -> Settings` raises `SettingsError` that lists setting **names** and the rule broken, never values. `__main__` prints it and exits with status 2.
+- `load_settings() -> Settings` raises `SettingsError` that lists setting **names** and the rule broken, never values. `__main__` prints it and exits with status 2. An archive that cannot be opened gives status 1.
 - Trailing newlines in secret files are removed. Secrets are `SecretStr`.
 - Changed secrets take effect after a container restart.
 

@@ -226,7 +226,7 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when requests without a valid token are refused with no portal request, and the health check answers without a token
   - _Boundary: App_
   - _Requirements: 1.2, 9.1, 9.2, 9.5, 10.7_
-- [ ] 5.4 Provide the commands to start the server and to clear a login stop
+- [x] 5.4 Provide the commands to start the server and to clear a login stop
   - Exit with a clear message on invalid settings
   - Done when the server starts from the command line, and clearing the stop lets a running server log in on its next call
   - _Boundary: Main command_
@@ -288,7 +288,7 @@ The name and address of the university stay in git-ignored files. They must not 
 - A file must be prepared by a partial request before it is downloaded; `pages.attachments` has the fields for both. Without the first one the portal sends a page.
 - An expired session is `PageKind.EXPIRED`, a small page without a login form; partial answers may have spaces around `CDATA`.
 - The portal announces no file sizes in its headers; count bytes while receiving, and use `displayed_size` before that.
-- Opening `Archive` empties `cache/`, so only one process may open it; `clear-login-stop` (5.4) must not run it beside a running server without care for that.
+- Opening `Archive` empties `cache/`, so only one process may open it; `clear-login-stop` opens it with `beside_server=True`, which leaves `cache/` alone.
 - After fetching an ambiguous notice, call `Archive.settle`; `alone` is false while another entry of the list has the same key.
 - `NoticeBoard.open` marks an unread notice as read even if it raises; always call `restore_unread` afterwards, and for `IdentityMismatch` also for its `affected` entries.
 - After a file could not be downloaded, the portal has left the page of the notice: `NoticeBoard` raises `SessionExpired` until `fetch_list` is called again.
@@ -298,4 +298,5 @@ The name and address of the university stay in git-ignored files. They must not 
 - `FakeClock.sleep` lets other tasks run; without that, a test cannot interrupt portal work. `slow_down` in `tests/support.py` imitates slow answers and time limits.
 - The test helpers `Bench`, `Desk`, and `run` are in `tests/support.py`.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
+- After its shutdown, uvicorn raises the signal again, so nothing placed after `Server.run` is reached unless a handler turns SIGTERM into an exit.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.
