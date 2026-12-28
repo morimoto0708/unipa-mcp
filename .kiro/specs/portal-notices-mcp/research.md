@@ -190,6 +190,21 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - **Scheduled run**: on 2026-12-28 the Student reported that a scheduled run worked without problems. The server refuses every request without the token, so a scheduled run sends the static token as well.
 - **Still open for 6.5**: the size limit in claude.ai, and the list date against the posting period.
 
+### Final validation, 2026-12-28
+- **Method**: the full test suite, a start from the built wheel with clients of both protocol versions, and two independent reviews of all 99 acceptance criteria. None was missing, 16 were covered only in part. The portal and the container were not used.
+- **Defects that were reproduced with the fake portal and fixed in 6.6**:
+  - An answer that lacks the panel of a notice left the previous one on the page, so its text or file names were returned for another notice with the same title. It is not known whether the real portal ever answers so.
+  - A forced fetch said `unchanged` although a file had not arrived and only its name and rounded size were compared.
+  - Fetching an archived file again counted its size twice, which could stop archiving until the next start.
+  - A record that vanished within a call ended the whole call with `internal_error`.
+  - After a failed new session, the restoration logged in once more in the same call.
+  - Nothing stopped the opening of further unread notices once the portal no longer let them become unread again.
+  - Some valid intervals left no time to fetch any unread notice. With the defaults, that also happens if the portal takes about 4 seconds per answer; the message now names the setting.
+  - The alert for rejected credentials named a restart, which does not take over a changed `.env`.
+- **Smaller ones, also fixed**: the reminder of surveys and both intervals were forgotten at a restart; an unexpected error in the restoration hid the answer; the list showed old states while the catalog could not be written; the advice for an update that neither fits nor is archived led to the old version; files without a hash could be paired wrongly.
+- **Review of the fixes**: a third review rejected the first attempt. It had missed restorations that end with the time or the session, and had moved the wrong pairing of files to another case. Pairing is now compared with every possible order in a test. The second attempt was approved.
+- **Left as it is**: breaks within a table cell become spaces. Changing this would report such archived notices as updated once, so 3.3 now names the exception.
+
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
 - **Findings**: Nothing usable; results were about other products.
