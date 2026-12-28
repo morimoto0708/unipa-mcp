@@ -23,6 +23,7 @@ from notices_mcp.pages import (
     form_state,
     list_tabs,
     login_form,
+    may_start_on,
     menu_id,
     open_all_tab,
     parse_detail,
@@ -442,6 +443,20 @@ def test_a_detail_gives_all_fields_of_the_notice() -> None:
     assert notice.body_html.startswith("<p>一<b>二</b></p><table>")
     assert notice.body_text == "一二\n\n件名 | x"
     assert notice.attachments == ()
+
+
+@pytest.mark.parametrize(
+    ("start", "possible"),
+    [
+        ("2026/04/01(水) 09:00", True),
+        ("2026/04/02(木) 09:00", False),
+        ("9999/99/99", False),
+        ("未定", True),
+        (None, True),
+    ],
+)
+def test_only_a_readable_other_day_contradicts_the_list(start: str | None, possible: bool) -> None:
+    assert may_start_on(Period(start, None), date(2026, 4, 1)) is possible
 
 
 def test_the_files_of_a_detail_are_read_or_reported_as_missing() -> None:

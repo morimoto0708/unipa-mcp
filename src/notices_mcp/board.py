@@ -23,6 +23,7 @@ from notices_mcp.pages import (
     FILES_FORM,
     attachments,
     browser_fields,
+    may_start_on,
     open_all_tab,
     parse_detail,
     parse_list,
@@ -80,7 +81,7 @@ class NoticeBoard:
         if fields := show_files(self._html):
             await self._update(fields, call)
         detail = parse_detail(self._html)
-        if detail.title != entry.title:
+        if detail.title != entry.title or not may_start_on(detail.period, entry.posted_on):
             raise IdentityMismatch(
                 detail.title,
                 tuple(

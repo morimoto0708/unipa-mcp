@@ -152,6 +152,19 @@ def test_the_wrong_notice_is_withheld_and_can_be_made_unread_again() -> None:
     assert unread(portal) == [True, True]
 
 
+def test_a_new_notice_with_the_same_title_is_told_apart_by_its_date() -> None:
+    portal = FakePortal([FakeNotice("weekly", "old", posted_on="2026/03/25")])
+
+    async def scenario(bench: Bench) -> None:
+        board, call = NoticeBoard(bench.session), bench.call()
+        [old] = (await board.fetch_list(call)).entries
+        portal.notices.insert(0, FakeNotice("weekly", "new"))
+        with pytest.raises(IdentityMismatch):
+            await board.open(old, call)
+
+    run(Bench(portal), scenario)
+
+
 def test_only_notices_that_were_unread_count_as_affected() -> None:
     portal = FakePortal([FakeNotice("a"), FakeNotice("b", unread=False)])
 
