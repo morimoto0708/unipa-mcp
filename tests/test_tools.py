@@ -4,6 +4,7 @@ import json
 import logging
 from base64 import b64decode
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -517,7 +518,10 @@ def test_a_file_comes_as_binary_with_its_name_and_type(tmp_path: Path) -> None:
             "file_name": "表 1.pdf",
             "media_type": "application/pdf",
             "size": 8,
+            "source": "archive",
+            "confirmed_at": reply.external["confirmed_at"],
         }
+        assert datetime.fromisoformat(reply.external["confirmed_at"]) <= desk.clock.now()
         assert "表" not in json.dumps(reply.server, ensure_ascii=False)
         assert reply.server["result"] == {
             "total": 8,

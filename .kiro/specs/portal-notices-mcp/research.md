@@ -205,6 +205,12 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - **Review of the fixes**: a third review rejected the first attempt. It had missed restorations that end with the time or the session, and had moved the wrong pairing of files to another case. Pairing is now compared with every possible order in a test. The second attempt was approved.
 - **Left as it is**: breaks within a table cell become spaces. Changing this would report such archived notices as updated once, so 3.3 now names the exception.
 
+### Forced fetch from claude.ai with the real portal, 2026-12-28
+- **Result**: the Student read an archived notice with `force`. The posting period was right, the notice was `unchanged` without failures, and it was still unread in the browser afterwards.
+- **Attachment**: a PDF of 1.6 MB arrived as binary content, so G10 holds up to this size. Larger files were not tried.
+- **Misleading**: nothing showed that the file came from the archive although it had just been compared with the portal. Since 6.7 the answer says so.
+- **Still open for 6.5**: larger attachments, and the list date against the posting period.
+
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
 - **Findings**: Nothing usable; results were about other products.

@@ -157,6 +157,7 @@ class ContentHandle:
     path: Path
     sha256: str
     size: int
+    received_at: datetime | None = None  # of a temporary copy
 
     def read(self, offset: int, length: int) -> bytes:
         with self.path.open("rb") as file:
@@ -452,10 +453,11 @@ class Archive:
         pairs: Sequence[tuple[StoredAttachment, StoredAttachment]],
         at: datetime,
     ) -> None:
-        self._db.execute(
-            "UPDATE versions SET confirmed_at = ? WHERE notice_id = ? AND number = ?",
-            (_text(at), version.notice_id, version.number),
-        )
+        if all(fetched.sha256 for known, fetched in pairs if known.sha256):
+            self._db.execute(
+                "UPDATE versions SET confirmed_at = ? WHERE notice_id = ? AND number = ?",
+                (_text(at), version.notice_id, version.number),
+            )
         for known, fetched in pairs:
             if known.sha256 is None and fetched.status is AttachmentStatus.ARCHIVED:
                 self._db.execute(
@@ -667,7 +669,7 @@ class _Spool:
             path.unlink(missing_ok=True)
             raise
         self._remove(attachment_id)
-        copy = ContentHandle(path, sha256, size)
+        copy = ContentHandle(path, sha256, size, self._clock.now())
         self._copies[attachment_id] = (copy, self._clock.monotonic() + _SPOOL_SECONDS)
         return copy
 

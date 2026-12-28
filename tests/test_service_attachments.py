@@ -1,5 +1,7 @@
 """Attachments, and everything else while nothing can be archived."""
 
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -52,6 +54,16 @@ def codes(result: AttachmentResult) -> list[tuple[str, ErrorCode]]:
     return [(failure.id, failure.code) for failure in result.failures]
 
 
+def lose_prepared_files(portal: FakePortal) -> Callable[[], None]:
+    """Let the portal send a page instead of the next file."""
+
+    def lose() -> None:
+        for session in portal._sessions.values():  # pyright: ignore[reportPrivateUsage]
+            session.prepared = ""
+
+    return lose
+
+
 def test_an_archived_file_needs_no_portal(tmp_path: Path) -> None:
     portal = FakePortal([FakeNotice("a", attachments={"表.pdf": b"%PDF-1"})])
 
@@ -70,6 +82,73 @@ def test_an_archived_file_needs_no_portal(tmp_path: Path) -> None:
         assert len(portal.requests) == sent
 
     Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_file_tells_when_the_portal_showed_the_same_for_the_last_time(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a", attachments={"x": b"1", "y": b"2"})])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        x, y = await files_of(desk, a)
+
+        async def seen() -> tuple[Source, datetime]:
+            file = (await get(desk, x.id)).attachment
+            assert file
+            return file.source, file.confirmed_at
+
+        source, first = await seen()
+        assert source is Source.ARCHIVE
+        desk.clock.elapsed += 3600
+        assert await seen() == (source, first)
+
+        # The notice is the same, but one of its files does not arrive.
+        before_request(portal, RECEIVING, lose_prepared_files(portal))
+        [failure] = (await desk.service.get_notices(NoticeQuery((a,), force=True))).failures
+        assert x.id in failure.message
+        assert await seen() == (source, first)
+
+        await desk.service.get_notices(NoticeQuery((a,), force=True))
+        assert await seen() > (source, first + timedelta(hours=1))
+        assert (await get(desk, y.id)).attachment
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_file_that_arrives_later_does_not_confirm_the_others(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a", attachments={"x": b"1", "y": b"2"})])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        before_request(portal, RECEIVING, lose_prepared_files(portal))
+        x, y = await files_of(desk, a)
+        before = (await get(desk, y.id)).attachment
+        desk.clock.elapsed += 3600
+        late = (await get(desk, x.id)).attachment
+        assert before and late
+        assert late.source is Source.PORTAL
+        assert late.confirmed_at > before.confirmed_at + timedelta(hours=1)
+        after = (await get(desk, y.id)).attachment
+        assert after and after.confirmed_at == before.confirmed_at
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_temporary_copy_comes_from_the_portal(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a", attachments={"x": b"1"})])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        [x] = await files_of(desk, a)
+        first = (await get(desk, x.id)).attachment
+        desk.clock.elapsed += 60
+        sent = len(portal.requests)
+        again = (await get(desk, x.id)).attachment
+        assert len(portal.requests) == sent
+        assert first and again
+        assert first.source is again.source is Source.PORTAL
+        assert again.confirmed_at == first.confirmed_at
+
+    Desk(tmp_path, portal, limits=FULL).run(scenario)
 
 
 # --- Full archive --------------------------------------------------------------------------
@@ -178,11 +257,7 @@ def test_a_failed_file_is_archived_when_it_is_asked_for(tmp_path: Path) -> None:
     async def scenario(desk: Desk) -> None:
         [a] = await listed(desk)
 
-        def send_a_page_instead() -> None:
-            for session in portal._sessions.values():  # pyright: ignore[reportPrivateUsage]
-                session.prepared = ""
-
-        before_request(portal, RECEIVING, send_a_page_instead)
+        before_request(portal, RECEIVING, lose_prepared_files(portal))
         x, y = await files_of(desk, a)
         assert (x.status, y.status) == (AttachmentStatus.FAILED, AttachmentStatus.ARCHIVED)
         assert data(await get(desk, x.id)) == b"1"
@@ -449,11 +524,7 @@ def test_a_file_of_an_earlier_version_does_not_replace_a_newer_one(tmp_path: Pat
     async def scenario(desk: Desk) -> None:
         [a] = await listed(desk)
 
-        def send_a_page_instead() -> None:
-            for session in portal._sessions.values():  # pyright: ignore[reportPrivateUsage]
-                session.prepared = ""
-
-        before_request(portal, RECEIVING, send_a_page_instead)
+        before_request(portal, RECEIVING, lose_prepared_files(portal))
         [old] = await files_of(desk, a)
         notice.body = "two"
         await files_of(desk, a, force=True)

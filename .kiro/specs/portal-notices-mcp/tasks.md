@@ -295,6 +295,11 @@ The name and address of the university stay in git-ignored files. They must not 
   - Refuse intervals that leave no time to fetch an unread notice, and name steps in alerts that work
   - Done when a test that failed before covers each finding, and the findings are recorded in `research.md`
   - _Requirements: 1.6, 1.7, 1.12, 2.3, 2.4, 3.3, 3.10, 5.5, 6.1, 6.4, 6.9, 7.3, 7.4, 8.1, 8.2, 8.3, 8.9, 9.7, 10.2_
+- [x] 6.7 Tell where an attachment comes from
+  - Return the source of an attachment and when the portal last had the same file, and say in the tool descriptions how to make sure that it is the newest one
+  - Let the time of confirmation move on only if the archived files were compared
+  - Done when tests cover an archived file, a file that could not be compared, a file that arrives later, and a temporary copy
+  - _Requirements: 4.10_
 
 ## Implementation Notes
 

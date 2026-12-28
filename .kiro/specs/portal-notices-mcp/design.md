@@ -281,6 +281,7 @@ flowchart TD
 | 3.10, 3.11 | Partial failure, invalid input | NoticeService, Tools | `Failure` | Archive or portal |
 | 4.1, 4.6, 4.8 | Archived or direct attachment | NoticeService, Archive, NoticeBoard | `get_attachment` | |
 | 4.2, 4.3, 4.5, 4.7 | Binary and base64 | Tools | `get_attachment` | |
+| 4.10 | Where a file comes from | NoticeService, Tools | `ReturnedAttachment` | |
 | 4.4, 4.9 | Base64 parts | Tools, Archive | Attachment cursor | |
 | 5.1, 5.2, 5.3, 5.4 | Persistent archive | Archive, Compose | Schema, volume | Fetching notices |
 | 5.5, 5.6 | Capacity stop and alert | Archive, Tools | `CapacityStatus` | |
@@ -499,7 +500,7 @@ class Archive:
 - A failed write changes nothing and raises `ArchiveError`, which quotes no content. A journal entry may have a provisional identifier, so it does not refer to `notices`.
 - **Files before rows**: a blob is written to `cache/`, flushed, and renamed to its hash. The version and attachment rows are then committed in one transaction. `cache/` is emptied at startup.
 - **Capacity**: usage is the size of the database and all blobs. An item that would pass `ARCHIVE_LIMIT_MB`, or leave less than 50 MB free on the disk, is not archived, and archiving stops. A file that is there already needs no room, which only its hash shows; one that is larger than all stored files together is refused at once. The 50 MB keep the catalog, journal, and login state writable. A stop caused by the limit is re-evaluated at startup, and one caused by the disk at every call.
-- An unchanged notice keeps its version and the identifiers of its attachments, also if the fetched ones got new identifiers. While archiving is stopped, the time of confirmation is still updated.
+- An unchanged notice keeps its version and the identifiers of its attachments, also if the fetched ones got new identifiers. The time of confirmation moves on only if each of its archived files was compared, also while archiving is stopped, so that it holds for the files as well.
 - **Not archived**: attachments have the status `archived`, `too_large`, `capacity`, or `failed`. When such an attachment is fetched later and archiving is possible again, it is archived then.
 - **Spool**: attachments that are not archived are kept in the container's temporary directory for 30 minutes, up to `SPOOL_LIMIT_MB`, oldest removed first. Parts of one download are served from there without new portal requests. A file larger than the spool is refused with `attachment_too_large_to_relay`.
 - If a catalog write fails, the result is still returned from memory, and an alert is raised. The list then takes the states from the portal instead of the catalog.
@@ -555,12 +556,13 @@ All tools are registered with `structured_output=False` and `read_only_hint=True
 |------|-----------|-----------------|
 | `list_notices` | `title_contains?: str`, `unread_only: bool = false`, `posting: "all" \| "posted" \| "removed" = "all"`, `limit: int = 100`, `cursor?: str` | List of `ListEntryOut` |
 | `get_notices` | `ids: list[str]` (1 to 10), `force: bool = false`, `version?: int` | List of `NoticeOut` |
-| `get_attachment` | `id: str`, `format: "binary" \| "base64" = "binary"`, `cursor?: str` | File name, type, total size; then the content block |
+| `get_attachment` | `id: str`, `format: "binary" \| "base64" = "binary"`, `cursor?: str` | Identifier, file name, type, total size, `source`, `confirmed_at`; then the content block |
 
 - `ListEntryOut`: `id`, `title`, `posted_on` (null if the portal does not show it), `unread`, `attention`, `first_seen_at`, `posting_status` (`posted`, `removed`, `unconfirmed`), `archived`, `content_fetched_at`.
 - `NoticeOut`: `id`, `requested_id`, `title`, `body`, `sender`, `category`, `period`, `fetched_at`, `confirmed_at`, `source` (`archive`, `portal`), `change` (`first_fetch`, `unchanged`, `updated`, null), `version`, `versions` (number and time), `posting_status`, `attachments`, `not_archived`.
 - `AttachmentOut`: `id`, `file_name`, `media_type`, `size` (exact after a download, before that the rounded size that the portal displays; null only if it displays none), `archived`, `not_archived_reason`.
 - `version` requires exactly one ID and cannot be combined with `force`. `cursor` in `list_notices` cannot be combined with other arguments, because the snapshot fixes the filters.
+- `source` of an attachment is `archive`, or `portal` if it was fetched for this call or is a temporary copy of at most 30 minutes. `confirmed_at` is the last time that the portal had the same file. `get_attachment` has no `force`: a forced `get_notices` compares the files too, and gives a changed one a new identifier.
 - Binary: `EmbeddedResource` with `blob`, or `ImageContent` for images. Its URI is `attachment://{id}/{encoded file name}`.
 - Base64: parts of at most `MAX_TEXT_CHARS`, cut at multiples of 4 characters. The cursor holds the offset and the content hash; a different hash gives `attachment_changed`.
 - A part of the list ends before `MAX_TEXT_CHARS` is exceeded, also if `limit` is higher; `next_cursor` goes on from there.

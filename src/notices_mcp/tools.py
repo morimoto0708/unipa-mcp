@@ -69,14 +69,16 @@ this `cursor` to get the next part. Notices stay unread on the portal."""
 _GET = """\
 Get the text of 1 to 10 notices by the identifiers from list_notices. Archived notices come from \
 the archive without access to the portal; others are fetched and archived. `source` tells which. \
-Use `force` to fetch again, for example to look for updates: `change` is then `updated` or \
-`unchanged`. `versions` lists the archived versions; read an earlier one with `version`. \
-If `body_truncated` is there, say that the text is incomplete. Attachments are only named; get \
-their content with get_attachment. Notices stay unread on the portal."""
+Use `force` to fetch again, with the attachments, for example to look for updates: `change` is \
+then `updated` or `unchanged`. `versions` lists the archived versions; read an earlier one with \
+`version`. If `body_truncated` is there, say that the text is incomplete. Attachments are only \
+named; get their content with get_attachment. Notices stay unread on the portal."""
 
 _GET_FILE = """\
 Get one attachment by its identifier from get_notices. It comes from the archive, or from the \
-portal if it is not archived. binary is the default `format`. Use `base64` only if you cannot \
+portal if it is not archived: `source` tells which, and `confirmed_at` when the portal last had \
+the same file. To be sure that it is the newest one, call get_notices with `force` first and use \
+the identifier that it returns. binary is the default `format`. Use `base64` only if you cannot \
 handle binary content, or if a file is too large for a binary answer: the file then comes as \
 base64 text, in parts if it is long. If `next_cursor` is not null, call again with the same `id` \
 and `format` and this `cursor`, and join all parts in order. The file itself is also \
@@ -240,6 +242,8 @@ class _Tools:
                 "file_name": file.file_name,
                 "media_type": file.media_type,
                 "size": size,
+                "source": file.source,
+                "confirmed_at": _time(file.confirmed_at),
             },
             content=[_file_block(file, b64encode(data).decode(), format)],
             is_error=False,

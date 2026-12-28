@@ -426,7 +426,7 @@ def test_at_the_limit_nothing_more_is_kept_and_everything_kept_is_readable(
         same = archive.save_version(known.id, draft(clock, missing()))
         assert same.change is Change.UNCHANGED
         assert same.version
-        assert same.version.confirmed_at == clock.now()
+        assert same.version.confirmed_at == kept.fetched_at  # its file was not compared
         assert read(archive, kept.content.attachments[0]) == b"x" * 500
 
         archive.set("login_stop", "1")  # the shared state is still written

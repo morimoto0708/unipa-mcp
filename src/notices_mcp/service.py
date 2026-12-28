@@ -174,7 +174,7 @@ class ReturnedNotice:
     id: str
     content: VersionContent
     fetched_at: datetime
-    confirmed_at: datetime  # the last time that the portal showed the same
+    confirmed_at: datetime  # the last time that the portal showed the same, with the same files
     source: Source
     change: Change | None  # None if nothing was compared
     version: int | None  # None if it is not archived
@@ -203,6 +203,7 @@ class ReturnedAttachment:
     media_type: str
     content: ContentHandle
     source: Source
+    confirmed_at: datetime  # the last time that the portal had the same file
 
 
 @dataclass(frozen=True, slots=True)
@@ -873,7 +874,12 @@ class NoticeService:
             message = "no attachment has this identifier now; get a valid one from get_notices"
             answer.fail(query.id, ErrorCode.UNKNOWN_ID, message)
         elif content := self._archive.open_content(query.id):
-            answer.attachment = _returned_file(wanted.file, content, Source.ARCHIVE)
+            version = self._archive.version_of(query.id)
+            if content.received_at or version is None:  # a temporary copy
+                source, at = Source.PORTAL, content.received_at or wanted.draft.fetched_at
+            else:
+                source, at = Source.ARCHIVE, version.confirmed_at
+            answer.attachment = _returned_file(wanted.file, content, source, at)
         else:
             portal = await _result_of(self._start(self._fetch_file(wanted, answer)))
         return AttachmentResult(portal, answer.attachment, tuple(answer.failures))
@@ -923,7 +929,7 @@ class NoticeService:
                     async with self._downloading(visit, links[wanted.position]) as stream:
                         content = await self._archive.spool(wanted.file.id, stream)
                 now = self._find_file(wanted.file.id) or wanted  # its type may be known better
-                return _returned_file(now.file, content, Source.PORTAL)
+                return _returned_file(now.file, content, Source.PORTAL, self._clock.now())
         raise AttachmentFailed(
             "the notice has changed since then; call get_notices with force and use the"
             " identifiers that it returns"
@@ -953,7 +959,11 @@ class NoticeService:
             for file in wanted.content.attachments
         ]
         with self._writing():
-            draft = replace(_with_files(wanted.draft, files), fetched_at=self._clock.now())
+            # The other files of a version that is archived already were not compared now.
+            at = self._clock.now()
+            if latest and latest.content == wanted.content:
+                at = latest.confirmed_at
+            draft = replace(_with_files(wanted.draft, files), fetched_at=at)
             if self._archive.save_version(notice_id, draft).version:
                 self._unarchived.pop(notice_id, None)
         return self._archive.open_content(wanted.file.id)
@@ -1372,9 +1382,11 @@ def _not_kept(link: AttachmentLink, status: AttachmentStatus) -> StoredAttachmen
 
 
 def _returned_file(
-    file: StoredAttachment, content: ContentHandle, source: Source
+    file: StoredAttachment, content: ContentHandle, source: Source, confirmed_at: datetime
 ) -> ReturnedAttachment:
-    return ReturnedAttachment(file.id, file.file_name, file.media_type, content, source)
+    return ReturnedAttachment(
+        file.id, file.file_name, file.media_type, content, source, confirmed_at
+    )
 
 
 def _media_type(file_name: str, announced: str | None = None) -> str:
