@@ -215,9 +215,9 @@ On the titles, the Student saw in the browser that the list shortens them with a
 
 ### List date against the posting period (6.8), 2026-12-28
 - **Method**: the Student counted in the archive of the deployed server, read-only, and reported only the numbers.
-- **Result**: 45 archived notices, 0 with a list date that is not the first day of the posting period.
+- **Result**: 0 notices with a list date that is not the first day of the posting period, first among 45 archived notices, then among 87 after the Student had fetched all notices.
 - **Decision**: `NoticeBoard.open` now treats another date as `identity_mismatch`, like another title.
-- **Limit**: the portal listed 89 notices on 2026-12-25, so not all were counted. An exception among the others would show itself as an `identity_mismatch` that comes back at every attempt.
+- **Limit**: this says nothing certain about future notices. An exception would show itself as an `identity_mismatch` that comes back at every attempt.
 
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
