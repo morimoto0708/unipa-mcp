@@ -219,6 +219,11 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - **Decision**: `NoticeBoard.open` now treats another date as `identity_mismatch`, like another title.
 - **Limit**: this says nothing certain about future notices. An exception would show itself as an `identity_mismatch` that comes back at every attempt.
 
+### Update of the deployed server to 6.6, 6.7, and 6.8, 2026-12-29
+- **Setup**: the Student was asked to rebuild the image from `251afde`, to recreate the container with the existing archive, settings, and token, and then to check from claude.ai: a `current` list, a forced fetch of an unread notice that stays unread in the browser, and `source` and `confirmed_at` with an attachment.
+- **Result**: the Student reported that it works normally, without naming the single checks.
+- **Not provoked**: the failures that 6.6 and 6.8 handle, such as a new notice with the same title during a call. They are covered only by tests with the fake portal.
+
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
 - **Findings**: Nothing usable; results were about other products.
