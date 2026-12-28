@@ -260,11 +260,11 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Requirements: 9.3, 10.2, 10.3, 10.4, 10.5, 10.11, 10.12_
 
 - [ ] 6. Validation
-- [ ] 6.1 Verify the main flows through the real HTTP interface
+- [x] 6.1 Verify the main flows through the real HTTP interface
   - Run list, read, forced fetch, update, and attachment in both forms with a 2025-11-25 and a 2026-07-28 client against the fake portal
   - Done when both clients pass, and access without a token or with a token in the address causes no portal request
   - _Requirements: 2.1, 3.1, 4.2, 4.4, 6.3, 9.1, 9.2_
-- [ ] 6.2 Verify that secrets and notice content do not leak
+- [x] 6.2 Verify that secrets and notice content do not leak
   - Place unique markers in credentials, token, titles, bodies, and file names, and force failures in every layer
   - Done when no marker appears in any log, and no credential, session, or access token marker appears in any response
   - _Requirements: 1.2, 9.5_
@@ -317,4 +317,5 @@ The name and address of the university stay in git-ignored files. They must not 
 - The test helpers `Bench`, `Desk`, and `run` are in `tests/support.py`.
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - After its shutdown, uvicorn raises the signal again, so nothing placed after `Server.run` is reached unless a handler turns SIGTERM into an exit.
+- `test_end_to_end.py` lets every portal request and every public method of the layers fail once, with private text in the exception. A new public method is covered by itself; text that a failure may carry must contain `marker`.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

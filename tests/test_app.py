@@ -5,7 +5,7 @@ import io
 import json
 import logging
 import warnings
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,7 @@ from pydantic import SecretStr
 from starlette.types import ASGIApp, Message
 from support import FakeClock, before_request, opened
 
-from notices_mcp.app import LogFormatter, configure_logging, create_app, open_archive
+from notices_mcp.app import LogFormatter, create_app, open_archive
 from notices_mcp.config import Settings
 from notices_mcp.models import Clock
 
@@ -306,20 +306,6 @@ def test_the_stop_waits_until_opened_notices_are_unread_again(tmp_path: Path) ->
 
 
 # --- Log -----------------------------------------------------------------------------------
-
-
-@pytest.fixture
-def log() -> Generator[io.StringIO]:
-    root = logging.getLogger()
-    before = root.handlers[:], root.level
-    levels = {name: logging.getLogger(name).level for name in ("notices_mcp", "mcp", "uvicorn")}
-    stream = io.StringIO()
-    configure_logging(stream)
-    yield stream
-    root.handlers[:], root.level = before
-    logging.captureWarnings(False)
-    for name, level in levels.items():
-        logging.getLogger(name).setLevel(level)
 
 
 def test_a_call_leaves_one_line_without_content(tmp_path: Path, log: io.StringIO) -> None:
