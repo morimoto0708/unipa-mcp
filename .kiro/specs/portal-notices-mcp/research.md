@@ -205,6 +205,14 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - **Review of the fixes**: a third review rejected the first attempt. It had missed restorations that end with the time or the session, and had moved the wrong pairing of files to another case. Pairing is now compared with every possible order in a test. The second attempt was approved.
 - **Left as it is**: breaks within a table cell become spaces. Changing this would report such archived notices as updated once, so 3.3 now names the exception.
 
+### Forced fetch from claude.ai with the real portal, 2026-12-28
+- **Result**: the Student read an archived notice with `force`. The posting period was right, the notice was `unchanged` without failures, and it was still unread in the browser afterwards.
+- **Attachment**: a PDF of 1.6 MB arrived as binary content, so G10 holds up to this size. Larger files were not tried.
+- **Misleading**: nothing showed that the file came from the archive although it had just been compared with the portal. Since 6.7 the answer says so.
+- **List date**: the Student compared the date in the list with the first day of the posting period, and they matched. How many notices were compared was not reported, so this does not show that they always match.
+- **G10 closed**: the Student ended the check of sizes. Binary content is confirmed up to 1.6 MB in claude.ai and up to 4.9 MB in Claude Code. The default of 5 MB for `MAX_BINARY_BYTES` stays; between 1.6 MB and 5 MB claude.ai is untested. If a client cannot read a file there, base64 or a lower setting is the way out.
+- **6.5 is complete.** Comparing the dates when a notice is opened moved to 6.8: a single notice whose dates differ would become unreadable, so all archived notices have to be counted first.
+
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
 - **Findings**: Nothing usable; results were about other products.
@@ -262,7 +270,7 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - Unread state cannot be restored — `UNAVAILABLE` is the default, so nothing is marked as read.
 - Duet cannot read `blob` — base64, then text extraction as a new proposal to the Student.
 - Portal page change — `PageStructureError` names the failed rule, archived content stays available.
-- `MAX_BINARY_BYTES` of 5 MB may exceed what a client accepts — G10.
+- `MAX_BINARY_BYTES` of 5 MB may exceed what a client accepts — confirmed up to 1.6 MB in claude.ai; base64 or a lower setting otherwise.
 
 ## References
 - [MCP Python SDK](https://py.sdk.modelcontextprotocol.io/) — server, deployment, migration

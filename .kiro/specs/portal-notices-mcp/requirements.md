@@ -115,6 +115,7 @@ Terms used in this document:
 7. The Notices MCP Server shall state in the tool descriptions that binary is the default and that base64 text is for MCP clients that cannot handle binary content.
 8. If an attachment that is not archived cannot be fetched from the portal, the Notices MCP Server shall return an error that gives the reason.
 9. If the content of an attachment that is not archived changes while it is being returned in parts, the Notices MCP Server shall return an error that tells the MCP client to start again from the first part.
+10. The Notices MCP Server shall state with each returned attachment whether it came from the archive or the portal, and when the portal last had the same file.
 
 ### Requirement 5: Archive
 **Objective:** As a Student, I want fetched notices to be kept, so that I can still read them after they disappear from the portal.

@@ -278,14 +278,13 @@ The name and address of the university stay in git-ignored files. They must not 
   - Done when the server started with this archive returns the dummy files while no portal is reachable
   - _Boundary: Probe_
   - _Requirements: 4.2, 4.5, 5.4_
-- [ ] 6.5 Check with the real client and the real portal
+- [x] 6.5 Check with the real client and the real portal
   - With the dummy archive, find out whether Claude Duet reads binary attachments and up to what size, and adjust the default limit (gate G10)
   - Against the real portal, read one unread notice, then several in one call, and confirm in the browser that all are still unread, then check the request count
-  - Find out whether the date in the list is always the first day of the posting period; if so, let `NoticeBoard.open` compare them
+  - Find out whether the date in the list is always the first day of the posting period; 6.8 uses the outcome
   - Find out whether a scheduled run of Claude sends the static token as well
   - Needs the deployed server with HTTPS; the Student does this and reports only the outcome
   - Done when the outcomes are recorded in `research.md`
-  - _Blocked: Student action_
   - _Depends: 6.3, 6.4_
   - _Requirements: 4.2, 4.5, 7.1, 8.3_
 - [x] 6.6 Fix the findings of the final validation
@@ -295,6 +294,19 @@ The name and address of the university stay in git-ignored files. They must not 
   - Refuse intervals that leave no time to fetch an unread notice, and name steps in alerts that work
   - Done when a test that failed before covers each finding, and the findings are recorded in `research.md`
   - _Requirements: 1.6, 1.7, 1.12, 2.3, 2.4, 3.3, 3.10, 5.5, 6.1, 6.4, 6.9, 7.3, 7.4, 8.1, 8.2, 8.3, 8.9, 9.7, 10.2_
+- [x] 6.7 Tell where an attachment comes from
+  - Return the source of an attachment and when the portal last had the same file, and say in the tool descriptions how to make sure that it is the newest one
+  - Let the time of confirmation move on only if the archived files were compared
+  - Done when tests cover an archived file, a file that could not be compared, a file that arrives later, and a temporary copy
+  - _Requirements: 4.10_
+- [ ] 6.8 Compare the date of the list when a notice is opened
+  - Count in the archive of the deployed server how many notices have a list date that is not the first day of their posting period; the Student runs the command and reports only the numbers
+  - If there is none, let `NoticeBoard.open` treat a different date as `IdentityMismatch`; otherwise leave the code as it is and record the risk in `design.md` as accepted
+  - Done when the numbers are recorded in `research.md`, and either a test covers a new notice with the same title or the risk is accepted
+  - _Blocked: Student action_
+  - _Boundary: NoticeBoard_
+  - _Depends: 6.5_
+  - _Requirements: 6.9, 7.1_
 
 ## Implementation Notes
 
