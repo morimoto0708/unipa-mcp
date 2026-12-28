@@ -17,7 +17,7 @@ from notices_mcp.models import (
     PostingStatus,
     VersionContent,
 )
-from notices_mcp.service import ListedNotice, ListQuery, ListResult, PortalStatus
+from notices_mcp.service import ListedNotice, ListQuery, ListResult, NoticeQuery, PortalStatus
 
 
 def titles(result: ListResult) -> list[str]:
@@ -252,16 +252,26 @@ def test_a_session_that_expires_while_the_list_is_read_is_renewed_once(tmp_path:
 
 
 def test_a_catalog_that_cannot_be_written_does_not_hide_the_portal(tmp_path: Path) -> None:
-    portal = FakePortal([FakeNotice("known")])
+    portal = FakePortal(
+        [FakeNotice("known", unread=False), FakeNotice("gone", "text"), FakeNotice("t")]
+    )
 
     async def scenario(desk: Desk) -> None:
-        [known] = (await desk.service.list_notices(ListQuery())).notices
-        portal.notices.append(FakeNotice("new"))
+        known, gone, twin = (await desk.service.list_notices(ListQuery())).notices
+        await desk.service.get_notices(NoticeQuery((gone.id, twin.id)))
+        portal.notices[:] = [FakeNotice("known", attention=True), FakeNotice("new")]
+        portal.notices += [FakeNotice("t"), FakeNotice("t")]
         desk.archive._db.execute("PRAGMA query_only = ON")  # pyright: ignore[reportPrivateUsage]
         result = await desk.service.list_notices(ListQuery())
         assert result.portal.status is PortalStatus.CURRENT
         assert by_title(result)["known"].id == known.id
         assert by_title(result)["new"].id.startswith("p-")
+        assert (by_title(result)["known"].unread, by_title(result)["known"].attention) == (
+            True,
+        ) * 2
+        assert by_title(result)["gone"].posting_status is PostingStatus.REMOVED
+        [old] = [notice for notice in result.notices if notice.id == twin.id]
+        assert old.posting_status is PostingStatus.UNCONFIRMED  # it could be either of the two
 
     Desk(tmp_path, portal).run(scenario)
 

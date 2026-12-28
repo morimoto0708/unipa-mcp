@@ -72,6 +72,7 @@ class FakePortal:
         self.maintenance = False
         self.partial_redirect = ""
         self.opening_marks_as_read = True
+        self.next_panels_missing = False  # answer the next opening without what it shows
         self.unread_toggle_works = True
         self.show_all_works = True
         self.page_type = "text/html"  # the real portal sometimes labels a page text/xml
@@ -248,6 +249,8 @@ class FakePortal:
         panels: Mapping[str, Callable[[_Session], str]] | None = None,
     ) -> httpx2.Response:
         """Answer a script: the panels that changed, by default the list, and the new tokens."""
+        if panels is not None and self.next_panels_missing:
+            self.next_panels_missing, panels = False, {}
         if self.partial_redirect:
             changes = f'<redirect url="{self.partial_redirect}"></redirect>'
         else:

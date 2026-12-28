@@ -7,12 +7,23 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 CONFIG_FILE = "config.toml"
 TOKEN_FILE = "mcp_token"  # noqa: S105
 _ARCHIVE_DIR = Path("/data")
 _CONFIG_DIR = Path("/config")
+# The list, one opened notice, and what `NoticeService` keeps back to make it unread again
+_REQUESTS_PER_NOTICE = 20
+_FASTEST_ANSWER = 0.5  # seconds that a request takes in any case
 
 
 class SettingsError(Exception):
@@ -51,7 +62,7 @@ class Settings(BaseModel):
     call_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 10
     request_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 1
     requests_per_hour: Annotated[int, Field(ge=30)] = 200
-    response_time_seconds: Annotated[float, Field(ge=30, le=230)] = 60
+    response_time_seconds: Annotated[float, Field(ge=30, le=230, validate_default=True)] = 60
     max_text_chars: Annotated[int, Field(ge=10_000)] = 100_000
     max_binary_bytes: Annotated[int, Field(ge=1)] = 5_000_000
     max_archive_file_bytes: Annotated[int, Field(ge=0)] = 0
@@ -62,6 +73,20 @@ class Settings(BaseModel):
     @classmethod
     def _check_portal_base_url(cls, value: str) -> str:
         return check_portal_url(value)
+
+    @field_validator("response_time_seconds")
+    @classmethod
+    def _check_response_time(cls, value: float, info: ValidationInfo) -> float:
+        call, request = (
+            info.data.get(f"{name}_interval_seconds", 0) for name in ("call", "request")
+        )
+        if value < call + _REQUESTS_PER_NOTICE * max(request, _FASTEST_ANSWER):
+            raise ValueError(
+                "too short to fetch an unread notice; it must be at least CALL_INTERVAL_SECONDS"
+                f" plus {_REQUESTS_PER_NOTICE} times REQUEST_INTERVAL_SECONDS, which counts as"
+                f" {_FASTEST_ANSWER} or more here"
+            )
+        return value
 
     @field_validator("archive_dir")
     @classmethod

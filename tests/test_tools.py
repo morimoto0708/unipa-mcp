@@ -433,6 +433,27 @@ def test_an_update_is_reported_even_if_the_notice_does_not_fit(tmp_path: Path) -
     Desk(tmp_path, portal).run(scenario)
 
 
+def test_an_update_that_is_not_archived_has_to_be_fetched_again(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice(name, name * 6000) for name in "ab"])
+
+    async def scenario(desk: Desk) -> None:
+        a, b = await listed(desk)
+        await call(desk, "get_notices", ids=[a, b])
+        portal.notices[1].body = "c" * 6000
+        desk.archive._db.execute("PRAGMA query_only = ON")  # pyright: ignore[reportPrivateUsage]
+        reply = await call(desk, "get_notices", ids=[a, b], force=True, text=10_000)
+        assert "with force" in reply.server["failures"][0]["message"]
+        reply = await call(desk, "get_notices", ids=[b], force=True, text=10_000)
+        assert reply.external[0]["body"] == "c" * 6000
+
+        portal.notices += [FakeNotice(name, name * 6000) for name in "de"]  # never archived
+        _, _, d, e = await listed(desk)
+        reply = await call(desk, "get_notices", ids=[d, e], text=10_000)
+        assert "without force" in reply.server["failures"][0]["message"]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
 def test_a_notice_that_never_fits_does_not_ask_to_be_repeated(tmp_path: Path) -> None:
     files = {f"{number}{'x' * 1000}": b"" for number in range(9)}
     portal = FakePortal([FakeNotice("a", attachments=files)])

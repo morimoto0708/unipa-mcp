@@ -229,6 +229,19 @@ def test_survey_reminders_after_login_are_confirmed_and_remembered(reminders: in
     run(bench, scenario)
 
 
+def test_the_reminder_is_remembered_after_a_restart() -> None:
+    async def scenario(bench: Bench) -> None:
+        await bench.session.open_page(NOTICES, bench.call())
+
+    bench = Bench()
+    bench.portal.survey_reminders = 1
+    run(bench, scenario)
+    assert Bench(bench.portal, bench.store).session.survey_reminder_seen
+    bench.portal.survey_reminders = 0
+    run(Bench(bench.portal, bench.store), scenario)
+    assert not Bench(bench.portal, bench.store).session.survey_reminder_seen
+
+
 def test_a_reminder_that_never_ends_is_not_confirmed_forever() -> None:
     async def scenario(bench: Bench) -> None:
         with pytest.raises(PortalUnavailable):

@@ -438,6 +438,24 @@ def test_at_the_limit_nothing_more_is_kept_and_everything_kept_is_readable(
         assert isinstance(put(archive, b"y" * DATABASE), StoredBlob)
 
 
+def test_a_file_that_is_there_already_needs_no_room(tmp_path: Path, clock: FakeClock) -> None:
+    content = b"x" * DATABASE
+    with limited(tmp_path, clock, archive_bytes=2 * DATABASE) as archive:
+        first = put(archive, content)
+        assert isinstance(first, StoredBlob)
+        assert put(archive, content) == first
+        assert not archive.capacity().stopped
+
+
+def test_a_file_that_cannot_be_there_is_not_received_to_the_end(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    with limited(tmp_path, clock, archive_bytes=DATABASE) as archive:
+        stream = Stream((b"x" * DATABASE,) * 2, breaks_off=True)
+        assert asyncio.run(archive.store_blob(stream)) is AttachmentStatus.CAPACITY
+        assert archive.capacity().limit_reached
+
+
 def test_a_full_archive_is_stopped_from_the_start(tmp_path: Path, clock: FakeClock) -> None:
     with limited(tmp_path, clock, archive_bytes=DATABASE) as archive:
         store(archive, b"x" * 50_000)

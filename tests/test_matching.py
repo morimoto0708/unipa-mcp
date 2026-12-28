@@ -1,7 +1,8 @@
 from dataclasses import replace
 from datetime import date, datetime
+from itertools import combinations_with_replacement, permutations, product
 
-from notices_mcp.matching import list_key, match, same_content, text_hash
+from notices_mcp.matching import list_key, match, pair_attachments, same_content, text_hash
 from notices_mcp.models import (
     JST,
     Ambiguous,
@@ -133,6 +134,46 @@ def test_a_changed_attachment_is_an_update_even_if_the_text_is_the_same() -> Non
         (*CONTENT.attachments, attachment("c.pdf", "3")),
     ):
         assert not same_content(CONTENT, replace(CONTENT, attachments=files))
+
+
+def test_files_without_a_hash_do_not_take_the_partner_of_another_one() -> None:
+    unknown, known, changed = (attachment(sha256=each) for each in (None, "1", "2"))
+    renamed = attachment("b.pdf", "1")
+    for old, new in (
+        ((unknown, known), (known, changed)),
+        ((unknown, known), (unknown, changed)),
+        ((known, attachment(sha256="3")), (renamed, unknown)),
+    ):
+        for files in (new, new[::-1]):
+            assert same_content(
+                replace(CONTENT, attachments=old), replace(CONTENT, attachments=files)
+            )
+
+
+def test_files_are_paired_whenever_that_is_possible() -> None:
+    kinds = [attachment(name, each) for name in ("a.pdf", "b.pdf") for each in (None, "1", "2")]
+
+    def fit(old: StoredAttachment, new: StoredAttachment) -> bool:
+        if old.sha256 and new.sha256:
+            return old.sha256 == new.sha256
+        return old.file_name == new.file_name
+
+    for old in combinations_with_replacement(kinds, 3):
+        for new in product(kinds, repeat=3):
+            possible = any(
+                all(fit(*pair) for pair in zip(old, order, strict=True))
+                for order in permutations(new)
+            )
+            pairs = pair_attachments(
+                replace(CONTENT, attachments=old), replace(CONTENT, attachments=new)
+            )
+            assert (pairs is not None) == possible, (old, new)
+
+
+def test_a_file_that_is_missing_does_not_take_the_like_one_of_another_name() -> None:
+    x, y, lost = attachment("x", "1"), attachment("y", "1"), attachment("x", None)
+    old, new = (replace(CONTENT, attachments=files) for files in ((x, y), (lost, y)))
+    assert pair_attachments(old, new) == [(x, lost), (y, y)]
 
 
 def test_without_a_hash_the_displayed_name_and_size_decide() -> None:

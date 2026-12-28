@@ -31,7 +31,14 @@ from notices_mcp.archive import (
     new_attachment_id,
 )
 from notices_mcp.board import NoticeBoard, UnreadMode
-from notices_mcp.matching import list_key, match, same_content, surely_same, text_hash
+from notices_mcp.matching import (
+    list_key,
+    match,
+    same_content,
+    same_files,
+    surely_same,
+    text_hash,
+)
 from notices_mcp.models import (
     Alert,
     AlertCode,
@@ -404,6 +411,7 @@ class NoticeService:
             for left in archive.journal()
         }
         self._tried: set[str] = set()  # those of `_opened` that could not be restored so far
+        self._restoring_fails = False  # for several notices, so more of them must not be opened
         self._strays: list[_Stray] = []
         self._given_up: list[str] = []  # not reported yet
 
@@ -468,9 +476,7 @@ class NoticeService:
             self._check_hourly_limit()
             async with self._pacer.lane(call.deadline):
                 listing = await self._first_list(call)
-                if self._opened or self._strays:
-                    with suppress(NoticesError):  # the next call tries again
-                        listing = await self._restore(call, listing)
+                listing = await self._restore_open_ones(call, listing) or listing
         except NoticesError as error:
             return _ListCheck(None, self._stale(error.code), self._not_restored())
         return _ListCheck(listing, self._report(listing), self._not_restored())
@@ -480,9 +486,20 @@ class NoticeService:
         posted = listing.posted if listing else ()
         shown = {item.id for item in posted}
         unidentified = {item.place.key for item in posted if item.record is None}
+        known = self._archive.records()
+        if listing and listing.complete and self._write_failed:  # the catalog may be outdated
+            known = [
+                replace(
+                    record,
+                    posting_status=PostingStatus.UNCONFIRMED
+                    if record.list_key in unidentified
+                    else PostingStatus.REMOVED,
+                )
+                for record in known
+            ]
         others = [
             record
-            for record in self._archive.records()
+            for record in known
             if record.id not in shown
             and (
                 record.latest_version is not None
@@ -643,12 +660,19 @@ class NoticeService:
         except NoticesError:
             self._interrupt(item, _with_files(draft, files))
             raise
-        return self._keep(wanted, item, _with_files(replace(draft, complete=True), files))
+        draft = _with_files(replace(draft, complete=True), files)
+        return self._keep(wanted, item, draft, visit.answer)
 
     async def _open(self, visit: _Visit, item: _Posted, reported_as: str) -> NoticeDetail:
         """Open a notice of the list. If it is unread, it becomes so again at the end."""
         if item.entry.unread and self._board.unread_mode is UnreadMode.UNAVAILABLE:
             raise UnreadProtected("the notice is unread, and there is no way to keep it so")
+        if item.entry.unread and self._restoring_fails and self._opened:
+            raise UnreadProtected(
+                "the notice is unread, and the portal did not let the server make the last ones"
+                " unread again; it opens no others until that works, which each call tries, or"
+                " until the Student has marked the reported ones as unread on the portal"
+            )
         self._keep_reserve(visit, opening=item.entry.unread)
         if item.entry.unread:
             self._note_opening(item, reported_as)
@@ -702,7 +726,11 @@ class NoticeService:
             raise HourlyLimitReached(available_at)
         visit.call.deadline = Deadline(visit.end.at - reserve * self._pace)
         if visit.call.deadline.remaining(self._clock) < step * self._pace:
-            raise DeadlineReached("there is not enough time left in this call")
+            message = "there is not enough time left in this call"
+            if not visit.opened:  # a call of its own is not enough either
+                message += " (if that happens again and again, the portal is slow, and the"
+                message += " Administrator should raise RESPONSE_TIME_SECONDS)"
+            raise DeadlineReached(message)
 
     async def _receive(self, visit: _Visit, link: AttachmentLink) -> StoredAttachment:
         """Fetch and archive a file of the open notice.
@@ -756,14 +784,25 @@ class NoticeService:
                 raise AttachmentFailed("the file takes longer than one call may last") from None
             raise
 
-    def _keep(self, wanted: _Wanted, item: _Posted, draft: VersionDraft) -> ReturnedNotice:
+    def _keep(
+        self, wanted: _Wanted, item: _Posted, draft: VersionDraft, answer: _Answer
+    ) -> ReturnedNotice:
         """Archive a fetched notice, and return it also if that is not possible."""
         record = item.record or self._settle(item, draft.content)
         latest = self._archive.version(record.id) if record else None
         change = Change.FIRST_FETCH
         if latest:
-            same = same_content(latest.content, draft.content)
-            change = Change.UNCHANGED if same else Change.UPDATED
+            pairs = same_files(latest.content, draft.content)
+            change = Change.UPDATED if pairs is None else Change.UNCHANGED
+            unknown = [(old, new) for old, new in pairs or () if old.sha256 and not new.sha256]
+            if unknown:
+                message = (
+                    "these attachments could not be compared with the archived ones, so they may"
+                    f" have changed: {', '.join(old.id for old, _ in unknown)}"
+                )
+                if any(new.status is not AttachmentStatus.TOO_LARGE for _, new in unknown):
+                    message += "; repeat the call with force to try again"
+                answer.fail(wanted.id, ErrorCode.ATTACHMENT_FAILED, message)
         stored = latest if change is Change.UNCHANGED else None
         if record:
             with self._writing():
@@ -818,8 +857,8 @@ class NoticeService:
         """Return what is archived, if anything, together with the reason."""
         answer.fail_with(wanted.id, error)
         record = wanted.record and next(
-            each for each in self._archive.records() if each.id == wanted.id
-        )
+            (each for each in self._archive.records() if each.id == wanted.id), None
+        )  # the same call may have found out that it stood for another one
         stored = record and self._archived(wanted.id, record)
         if stored:
             answer.found[wanted.id] = stored
@@ -930,8 +969,9 @@ class NoticeService:
                     AlertCode.LOGIN_STOPPED,
                     "The portal rejected the user ID or the password, so the server has stopped"
                     " logging in. Only archived notices are available.",
-                    "Correct the credential files and restart the server, or run the command"
-                    " clear-login-stop if the credentials are right.",
+                    "Correct PORTAL_USER_ID or PORTAL_PASSWORD in .env or docker-compose.yml and"
+                    " run `docker compose up -d`; a restart alone keeps the old values. If they"
+                    " are right, run the command clear-login-stop instead.",
                 )
             )
         capacity = self._archive.capacity()
@@ -1005,11 +1045,21 @@ class NoticeService:
             raise
 
     async def _restore_opened(self, visit: _Visit) -> None:
-        """End a call. What fails now stays in the journal for the next one."""
         visit.call.deadline = visit.end
+        visit.listing = await self._restore_open_ones(visit.call) or visit.listing
+
+    async def _restore_open_ones(
+        self, call: CallContext, listing: _Listing | None = None
+    ) -> _Listing | None:
+        """Return the newest list. What fails is named in the answer, and tried by the next call."""
         if self._opened or self._strays:
-            with suppress(NoticesError):
-                visit.listing = await self._restore(visit.call)
+            try:
+                return await self._restore(call, listing)
+            except NoticesError:
+                pass
+            except Exception as error:  # the answer is still of use
+                _logger.error("restoration failed: %s", type(error).__name__)
+        return None
 
     async def _restore(self, call: CallContext, listing: _Listing | None = None) -> _Listing:
         try:
@@ -1021,40 +1071,47 @@ class NoticeService:
         """Make the opened notices unread again. The list that comes last has to confirm it."""
         changed = renewed = False
         restored: dict[str, _Opened] = {}
-        # One that failed before comes last, so that it cannot keep the others from their turn.
-        for notice_id in sorted(self._opened, key=self._tried.__contains__):
-            opened = self._opened[notice_id]
-            for item in self._still_read(opened, listing) or ():
-                self._tried.add(notice_id)
-                try:
-                    # It was unread before it was opened, whatever the list says now.
-                    await self._board.restore_unread(replace(item.entry, unread=True), call)
-                except PortalUnavailable:  # perhaps only for this one
-                    if renewed:
-                        raise
-                    listing = await self._read_list(call)
-                    changed, renewed = False, True
-                    continue
-                except UnreadNotRestored:
+        try:
+            # One that failed before comes last, so that it cannot keep the others from their turn.
+            for notice_id in sorted(self._opened, key=self._tried.__contains__):
+                opened = self._opened[notice_id]
+                for item in self._still_read(opened, listing) or ():
+                    self._tried.add(notice_id)
+                    try:
+                        # It was unread before it was opened, whatever the list says now.
+                        await self._board.restore_unread(replace(item.entry, unread=True), call)
+                    except PortalUnavailable:  # perhaps only for this one
+                        if renewed:
+                            raise
+                        listing = await self._read_list(call)
+                        changed, renewed = False, True
+                        continue
+                    except UnreadNotRestored:
+                        changed = True
+                        continue
                     changed = True
+                    # The portal has shown it as unread. If it is read later, that was the Student.
+                    self._forget(notice_id)
+                    restored[notice_id] = opened
+            if changed:
+                listing = await self._read_list(call)
+            for notice_id, opened in restored.items():
+                if self._still_read(opened, listing):
+                    self._remember(notice_id, opened)
+                    self._tried.add(notice_id)
+            for notice_id, opened in list(self._opened.items()):
+                left = self._still_read(opened, listing)
+                if left or (left is None and not listing.complete):
                     continue
-                changed = True
-                # The portal has shown it as unread. If it is read later, the Student has done that.
+                if left is None:
+                    self._given_up.append(opened.reported_as)
                 self._forget(notice_id)
-                restored[notice_id] = opened
-        if changed:
-            listing = await self._read_list(call)
-        for notice_id, opened in restored.items():
-            if self._still_read(opened, listing):
-                self._remember(notice_id, opened)
-        for notice_id, opened in list(self._opened.items()):
-            left = self._still_read(opened, listing)
-            if left or (left is None and not listing.complete):
-                continue
-            if left is None:
-                self._given_up.append(opened.reported_as)
-            self._forget(notice_id)
-        return listing
+            return listing
+        finally:  # it may also end with the time or the session
+            if restored.keys() - self._opened.keys():
+                self._restoring_fails = False
+            elif len(self._tried) > 1:  # something can be wrong with a single one alone
+                self._restoring_fails = True
 
     @staticmethod
     def _still_read(opened: _Opened, listing: _Listing) -> list[_Posted] | None:
@@ -1217,7 +1274,10 @@ def _places(entries: Sequence[ListEntry]) -> list[_Place]:
 
 def _listed(item: _Posted) -> ListedNotice:
     if item.record:
-        return _known(item.record)
+        # The catalog is outdated if it could not be written.
+        return replace(
+            _known(item.record), unread=item.entry.unread, attention=item.entry.attention
+        )
     return ListedNotice(
         id=item.id,
         title=item.entry.title,

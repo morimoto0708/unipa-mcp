@@ -526,3 +526,104 @@ def test_like_notices_with_a_file_that_cannot_be_compared_stay_apart(
         assert file.id != known.content.attachments[0].id
 
     Desk(tmp_path, portal, free_space=lambda: free[0]).run(scenario)
+
+
+@pytest.mark.parametrize("missing", ["funcForm%3Aopen%3A1", "bsd00702%3Ach%3Aj_idt514"])
+def test_an_answer_without_the_notice_or_its_files_never_shows_those_of_another_one(
+    tmp_path: Path, missing: str
+) -> None:
+    portal = FakePortal(
+        [read_notice("t", "one", {"1": b"1"}), read_notice("t", "two", {"2": b"2"})]
+    )
+
+    async def scenario(desk: Desk) -> None:
+        first, second = await listed(desk)
+
+        def leave_out(request: httpx2.Request) -> None:
+            if f"source={missing}".encode() in request.content and len(opened(portal)) == 2:
+                portal.next_panels_missing = True
+
+        portal.before_answer = leave_out
+        result = await desk.service.get_notices(NoticeQuery((first, second)))
+        assert texts(result) == ["one"]
+        assert failures(result) == [(second, ErrorCode.PORTAL_UNAVAILABLE)]
+        assert [record.latest_version for record in desk.archive.records()] == [1]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_forced_fetch_says_which_files_it_could_not_compare(tmp_path: Path) -> None:
+    notice = read_notice("a", "text", {"x": b"old", "y": b"2"})
+    portal = FakePortal([notice])
+
+    def break_first_file(request: httpx2.Request) -> None:
+        if b"appendList%3A0%3Aj_idt532" in request.content:
+            for session in portal._sessions.values():  # pyright: ignore[reportPrivateUsage]
+                session.prepared = ""
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        known = (await desk.service.get_notices(NoticeQuery((a,)))).notices[0]
+        notice.attachments["x"] = b"new"
+        portal.before_answer = break_first_file
+        result = await desk.service.get_notices(NoticeQuery((a,), force=True))
+        assert result.notices[0].change is Change.UNCHANGED
+        assert failures(result) == [(a, ErrorCode.ATTACHMENT_FAILED)]
+        x, y = (file.id for file in known.content.attachments)
+        assert x in result.failures[0].message
+        assert y not in result.failures[0].message
+
+        portal.before_answer = None
+        result = await desk.service.get_notices(NoticeQuery((a,), force=True))
+        assert (result.failures, result.notices[0].change) == ((), Change.UPDATED)
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_file_that_is_too_large_by_now_does_not_ask_to_be_repeated(tmp_path: Path) -> None:
+    portal = FakePortal([read_notice("a", "text", {"x": b"123"})])
+
+    async def fill(desk: Desk) -> None:
+        await desk.service.get_notices(NoticeQuery(tuple(await listed(desk))))
+
+    async def scenario(desk: Desk) -> None:
+        result = await desk.service.get_notices(NoticeQuery(tuple(await listed(desk)), force=True))
+        assert [failure.code for failure in result.failures] == [ErrorCode.ATTACHMENT_FAILED]
+        assert "repeat" not in result.failures[0].message
+
+    Desk(tmp_path, portal).run(fill)
+    Desk(tmp_path, portal, limits=Limits(file_bytes=2)).run(scenario)
+
+
+def test_an_identifier_that_ends_during_the_call_fails_alone(tmp_path: Path) -> None:
+    portal = FakePortal([read_notice("t", "one")])
+
+    async def scenario(desk: Desk) -> None:
+        [old] = await listed(desk)
+        portal.notices.append(read_notice("t", "two"))
+        _, other = await listed(desk)
+        await desk.service.get_notices(NoticeQuery((other,)))
+        del portal.notices[1]
+        [new] = [each for each in await listed(desk) if each.startswith("p-")]
+        result = await desk.service.get_notices(NoticeQuery((new, old)))
+        assert texts(result) == ["one"]
+        assert failures(result) == [(old, ErrorCode.IDENTITY_UNCONFIRMED)]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_nothing_is_sent_any_more_after_the_new_session_has_failed(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a")])
+
+    def end_all_sessions() -> None:
+        portal.expire_session()
+        portal.sessions_never_work = True
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        on_open(portal, 0, end_all_sessions)
+        result = await desk.service.get_notices(NoticeQuery((a,)))
+        assert (a, ErrorCode.PORTAL_SESSION_FAILED) in failures(result)
+        assert portal.login_attempts == 2  # the first one, and one new one
+
+    Desk(tmp_path, portal).run(scenario)

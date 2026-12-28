@@ -53,6 +53,8 @@ _PARTIAL_HEADERS = {
 _REQUEST_TIMEOUT = 30.0
 _LOGIN_PAUSE = 300.0
 _LOGIN_STOP_KEY = "login_stop"
+_SURVEY_REMINDER_KEY = "survey_reminder"
+_SESSION_FAILED = "the session still looks expired after a new login"
 
 _logger = logging.getLogger(__name__)
 
@@ -118,7 +120,8 @@ class PortalSession:
         self._pacer = pacer
         self._store = store
         self._clock = clock
-        self.survey_reminder_seen = False  # whether the portal asked for surveys at the last login
+        # Whether the portal asked for surveys at the last login
+        self.survey_reminder_seen = store.get(_SURVEY_REMINDER_KEY) is not None
         self._page: FormState | None = None
         self._requests_sent = 0
         self._next_login_at = 0.0
@@ -143,6 +146,8 @@ class PortalSession:
     async def open_page(self, page: PortalPage, call: CallContext) -> str:
         """Open a page, and log in first if that is necessary."""
         while True:
+            if call.session_failed:
+                raise SessionFailed(_SESSION_FAILED)
             if self._page is None:
                 await self._log_in(call)
             try:
@@ -248,7 +253,7 @@ class PortalSession:
             match classify(html, after_login=True):
                 case PageKind.PORTAL:
                     self._page = form_state(html)
-                    self.survey_reminder_seen = False
+                    self._note_reminder(seen=False)
                 case PageKind.LOGIN_REJECTED:
                     rejected = True
                     self._stop_logins()
@@ -297,7 +302,7 @@ class PortalSession:
             confirmation = reminder_confirmation(html)
             if confirmation is None:
                 return html
-            self.survey_reminder_seen = True
+            self._note_reminder(seen=True)
             html = await self.submit("funcForm", confirmation, call)
             # The portal answers with the same page and a script that opens the next one.
             transition = requested_transition(html)
@@ -306,6 +311,15 @@ class PortalSession:
         if reminder_confirmation(html) is not None:
             raise PortalUnavailable("the portal keeps showing its reminder of surveys")
         return html
+
+    def _note_reminder(self, *, seen: bool) -> None:
+        if seen == self.survey_reminder_seen:
+            return
+        self.survey_reminder_seen = seen
+        try:
+            self._store.set(_SURVEY_REMINDER_KEY, "seen" if seen else None)
+        except Exception as error:  # it is still known until a restart
+            _logger.warning("survey reminder not stored: %s", type(error).__name__)
 
     def _open_page_or_expired(self) -> FormState:
         if self._page is None:
@@ -320,7 +334,8 @@ class PortalSession:
         if kind not in (PageKind.LOGIN, PageKind.EXPIRED):
             raise PortalUnavailable("the portal sent an unknown page")
         if call.relogin_used:
-            raise SessionFailed("the session still looks expired after a new login")
+            call.session_failed = True
+            raise SessionFailed(_SESSION_FAILED)
         call.relogin_used = True
         raise SessionExpired("the portal session has expired")
 

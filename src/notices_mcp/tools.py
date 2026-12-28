@@ -262,7 +262,9 @@ class _Tools:
         fits_alone = bool(self._fitting([notice]))
         message = "it is too long for any answer; the Administrator can raise MAX_TEXT_CHARS"
         if fits_alone:
-            message = "it does not fit into this answer; request it alone and without force"
+            # Without force, an update that is not archived would give the version before it.
+            how = "with" if notice["version"] is None and notice["versions"] else "without"
+            message = f"it does not fit into this answer; request it alone and {how} force"
         if notice["change"]:
             message = f"{message}; its `change` is `{notice['change']}`"
         return _problem(

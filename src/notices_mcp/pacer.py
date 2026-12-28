@@ -49,9 +49,16 @@ class Pacer:
         self._requests_per_hour = requests_per_hour
         self._lane = asyncio.Lock()
         self._request_turn = asyncio.Lock()
-        self._next_call_at = 0.0
-        self._next_request_at = 0.0
         self._sent = deque(store.requests_since(clock.now() - _HOUR))
+        self._next_call_at = self._after_restart(call_interval)
+        self._next_request_at = self._after_restart(request_interval)
+
+    def _after_restart(self, interval: float) -> float:
+        """When an interval ends that began with the last request of an earlier process."""
+        if not self._sent:
+            return 0.0
+        passed = (self._clock.now() - self._sent[-1]).total_seconds()
+        return self._clock.monotonic() + interval - max(0.0, passed)
 
     @asynccontextmanager
     async def lane(self, deadline: Deadline) -> AsyncGenerator[None]:

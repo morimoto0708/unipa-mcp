@@ -19,6 +19,7 @@ from support import (
 )
 
 from notices_mcp.archive import Archive, VersionDraft
+from notices_mcp.board import NoticeBoard
 from notices_mcp.models import ErrorCode, HourlyLimitReached
 from notices_mcp.service import ListQuery, NoticeQuery, NoticeService, PortalStatus
 
@@ -590,6 +591,105 @@ def test_a_restoration_that_hangs_does_not_keep_later_calls_from_their_work(tmp_
         assert listing.portal.status is PortalStatus.CURRENT
 
     Desk(tmp_path, portal).run(scenario)
+
+
+@pytest.mark.parametrize("problem", ["no effect", "no connection", "no session", "no answer"])
+def test_nothing_unread_is_opened_while_nothing_can_be_made_unread_again(
+    tmp_path: Path, problem: str
+) -> None:
+    portal = FakePortal([FakeNotice(name) for name in "abc"])
+    portal.notices.append(FakeNotice("read", "text", unread=False))
+
+    def fail(request: httpx2.Request) -> None:
+        if TOGGLE.encode() not in request.content:
+            return
+        if problem == "no connection":
+            lose_connection(portal)
+        else:
+            portal.expire_session()
+
+    async def scenario(desk: Desk) -> None:
+        a, b, c, read = await listed(desk)
+        portal.unread_toggle_works = False
+        if problem == "no answer":
+            slow_down(desk, lambda content: 500 if TOGGLE.encode() in content else 0.2)
+        elif problem != "no effect":
+            portal.before_answer = fail
+        for each in (a, b):  # one alone could have a problem of its own
+            assert (each, NOT_RESTORED) in failures(
+                await desk.service.get_notices(NoticeQuery((each,)))
+            )
+        result = await desk.service.get_notices(NoticeQuery((c, read)))
+        assert (c, ErrorCode.UNREAD_PROTECTED) in failures(result)
+        assert texts(result) == ["text"]
+        assert unread(portal) == [False, False, True, False]
+
+        portal.unread_toggle_works = True
+        portal.before_answer = None
+        await listed(desk)
+        assert (await desk.service.get_notices(NoticeQuery((c,)))).failures == ()
+        assert unread(portal) == [True, True, True, False]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_restoration_that_works_ends_the_refusal_for_good(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice(name, name) for name in "abcd"])
+
+    async def scenario(desk: Desk) -> None:
+        ids = await listed(desk)
+        portal.unread_toggle_works = False
+        await desk.service.get_notices(NoticeQuery(tuple(ids[:2])))
+        portal.unread_toggle_works = True
+        await listed(desk)
+        portal.unread_toggle_works = False
+        assert failures(await desk.service.get_notices(NoticeQuery((ids[2],)))) == [
+            (ids[2], NOT_RESTORED)
+        ]
+        # This single failure is no reason to refuse the next one.
+        assert texts(await desk.service.get_notices(NoticeQuery((ids[3],)))) == ["d"]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_unread_notices_are_opened_again_once_nothing_is_left_to_restore(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice(name, name) for name in "abc"])
+
+    async def scenario(desk: Desk) -> None:
+        ids = await listed(desk)
+        portal.unread_toggle_works = False
+        await desk.service.get_notices(NoticeQuery(tuple(ids[:2])))
+        for notice in portal.notices:  # the Student has done it
+            notice.unread = True
+        portal.unread_toggle_works = True
+        await listed(desk)
+        assert texts(await desk.service.get_notices(NoticeQuery((ids[2],)))) == ["c"]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_an_unexpected_error_in_the_restoration_hides_neither_text_nor_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    portal = FakePortal([FakeNotice("a", "text")])
+
+    async def fail(*_: object) -> None:
+        raise RuntimeError("marker-secret")
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        with monkeypatch.context() as patch:
+            patch.setattr(NoticeBoard, "restore_unread", fail)
+            result = await desk.service.get_notices(NoticeQuery((a,)))
+            assert (texts(result), failures(result)) == (["text"], [(a, NOT_RESTORED)])
+            still = await desk.service.list_notices(ListQuery())
+            assert [failure.code for failure in still.failures] == [NOT_RESTORED]
+        await listed(desk)
+        assert unread(portal) == [True]
+
+    Desk(tmp_path, portal).run(scenario)
+    assert "RuntimeError" in caplog.text
+    assert "marker-secret" not in caplog.text
 
 
 # --- Stop of the server --------------------------------------------------------------------

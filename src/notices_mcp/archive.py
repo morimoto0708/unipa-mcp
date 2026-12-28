@@ -510,6 +510,8 @@ class Archive:
             sha256, size = await _receive(stream, staged, self._check_file)
             target = self._blob(sha256)
             if not target.exists():
+                if not self._has_room(size, more=0):
+                    return AttachmentStatus.CAPACITY
                 target.parent.mkdir(mode=0o700, exist_ok=True)
                 staged.rename(target)
                 self._stored_bytes += size
@@ -530,7 +532,9 @@ class Archive:
     def _check_file(self, size: int, more: int) -> None:
         if 0 < self._limits.file_bytes < size:
             raise _Refused(AttachmentStatus.TOO_LARGE)
-        if not self._has_room(size, more=more):
+        # The limit of the archive waits for the hash if the file may be there already.
+        fits = self._disk_takes if size <= self._stored_bytes else self._has_room
+        if self.capacity().stopped or not fits(size, more=more):
             raise _Refused(AttachmentStatus.CAPACITY)
 
     async def spool(self, attachment_id: str, stream: ByteStream) -> ContentHandle:
@@ -576,10 +580,13 @@ class Archive:
             return False
         if self._usage() + size > self._limits.archive_bytes:
             self._limit_reached = True
-        elif self._free_space() - more < _DISK_RESERVE:
-            self._missing_space = size
-        else:
+            return False
+        return self._disk_takes(size, more=more)
+
+    def _disk_takes(self, size: int, *, more: int) -> bool:
+        if self._free_space() - more >= _DISK_RESERVE:
             return True
+        self._missing_space = size
         return False
 
     # --- State that survives a restart -------------------------------------------------------

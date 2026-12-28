@@ -196,3 +196,26 @@ def test_all_problems_are_reported_together(env: dict[str, str], tmp_path: Path)
         load_settings(env)
     names = ("PORTAL_BASE_URL", "REQUESTS_PER_HOUR", "MCP_TOKEN", "UNKNOWN")
     assert all(name in str(caught.value) for name in names)
+
+
+@pytest.mark.parametrize(
+    ("changed", "fits"),
+    [
+        ({"RESPONSE_TIME_SECONDS": "30"}, True),
+        ({"REQUEST_INTERVAL_SECONDS": "2.5"}, True),
+        ({"REQUEST_INTERVAL_SECONDS": "3"}, False),
+        ({"REQUEST_INTERVAL_SECONDS": "3", "RESPONSE_TIME_SECONDS": "70"}, True),
+        ({"CALL_INTERVAL_SECONDS": "50"}, False),
+        ({"CALL_INTERVAL_SECONDS": "55", "REQUEST_INTERVAL_SECONDS": "0"}, False),
+    ],
+)
+def test_intervals_that_leave_no_time_to_fetch_a_notice_are_refused(
+    env: dict[str, str], changed: dict[str, str], fits: bool
+) -> None:
+    if fits:
+        load_settings(env | changed)
+        return
+    with pytest.raises(SettingsError) as caught:
+        load_settings(env | changed)
+    for name in ("RESPONSE_TIME_SECONDS", "CALL_INTERVAL_SECONDS", "REQUEST_INTERVAL_SECONDS"):
+        assert name in str(caught.value)
