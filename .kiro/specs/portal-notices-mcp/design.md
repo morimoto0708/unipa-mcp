@@ -341,7 +341,7 @@ Signatures below are contracts. Domain types are frozen dataclasses in `models.p
 | `REQUESTS_PER_HOUR` | 200 | 30 or more, so that one login, one fetch, and its reserve always fit |
 | `RESPONSE_TIME_SECONDS` | 60 | 30 to 230; claude.ai stops waiting at 240. At least `CALL_INTERVAL_SECONDS` plus 20 times `REQUEST_INTERVAL_SECONDS` (counted as 0.5 or more): the list, one opened notice, and the reserve; with less, no unread notice could ever be fetched |
 | `MAX_TEXT_CHARS` | 100000 | 10000 or more; claude.ai accepts about 150,000 per result |
-| `MAX_BINARY_BYTES` | 5000000 | 1 or more; adjusted by G10 |
+| `MAX_BINARY_BYTES` | 5000000 | 1 or more; kept after G10 |
 | `MAX_ARCHIVE_FILE_BYTES` | 0 | 0 means unlimited |
 | `ARCHIVE_LIMIT_MB` | 1000 | 1 or more |
 | `SPOOL_LIMIT_MB` | 128 | 1 or more; temporary copies of attachments that are not archived |
@@ -668,6 +668,6 @@ Tests run against `fake_portal.py`, which imitates login, tokens, expiry, unread
 - The development user cannot use Docker, so the Administrator runs the container tests or grants access.
 
 ## Open Questions and Risks
-- G10: up to what size claude.ai reads a binary attachment. G1 to G9 are answered in `research.md`.
+- G1 to G10 are answered in `research.md`. Binary attachments between 1.6 MB and the default limit of 5 MB are untested in claude.ai.
 - If the Student opens a notice in a browser during the few seconds between the list and the restoration, the server marks it as unread again. The same can happen after a crash. This is accepted.
-- If a new notice with the title of the requested one is posted in the seconds between the list and the opening, and the portal finds a notice by its position on the current list and not on the one it sent, the new one is returned as the old one and stays read. The date cannot be checked, because it is not known whether the date of the list is always the first day of the posting period; 6.5 finds that out.
+- If a new notice with the title of the requested one is posted in the seconds between the list and the opening, and the portal finds a notice by its position on the current list and not on the one it sent, the new one is returned as the old one and stays read. The date is not checked: it matched the first day of the posting period where the Student compared them, but one exception would make that notice unreadable. 6.8 decides this with all archived notices.
