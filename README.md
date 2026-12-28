@@ -1,4 +1,4 @@
-# notices-mcp
+# unipa-mcp
 
 [English](README.en.md)
 
