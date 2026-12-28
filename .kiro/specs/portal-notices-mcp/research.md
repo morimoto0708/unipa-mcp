@@ -213,6 +213,12 @@ On the titles, the Student saw in the browser that the list shortens them with a
 - **G10 closed**: the Student ended the check of sizes. Binary content is confirmed up to 1.6 MB in claude.ai and up to 4.9 MB in Claude Code. The default of 5 MB for `MAX_BINARY_BYTES` stays; between 1.6 MB and 5 MB claude.ai is untested. If a client cannot read a file there, base64 or a lower setting is the way out.
 - **6.5 is complete.** Comparing the dates when a notice is opened moved to 6.8: a single notice whose dates differ would become unreadable, so all archived notices have to be counted first.
 
+### List date against the posting period (6.8), 2026-12-28
+- **Method**: the Student counted in the archive of the deployed server, read-only, and reported only the numbers.
+- **Result**: 0 notices with a list date that is not the first day of the posting period, first among 45 archived notices, then among 87 after the Student had fetched all notices.
+- **Decision**: `NoticeBoard.open` now treats another date as `identity_mismatch`, like another title.
+- **Limit**: this says nothing certain about future notices. An exception would show itself as an `identity_mismatch` that comes back at every attempt.
+
 ### Unread behavior in public manuals
 - **Sources Consulted**: Two web searches for student manuals of UNIVERSAL PASSPORT RX.
 - **Findings**: Nothing usable; results were about other products.

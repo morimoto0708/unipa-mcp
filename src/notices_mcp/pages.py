@@ -347,6 +347,12 @@ def _period(cell: Tag) -> Period:
     return Period(start or None, end or None)
 
 
+def may_start_on(period: Period, day: date | None) -> bool:
+    """Whether nothing in the period contradicts this first day. An unreadable start does not."""
+    start = _DATE.match(period.start or "")
+    return start is None or day is None or start.group() == f"{day:%Y/%m/%d}"
+
+
 def body_to_text(body_html: str) -> str:
     """Convert a body to text that keeps its lines, links, tables, and names of images."""
     body = parse(body_html).body

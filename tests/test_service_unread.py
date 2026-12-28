@@ -521,6 +521,27 @@ def test_a_new_notice_with_a_known_title_becomes_unread_again(
     Desk(tmp_path, portal).run(scenario)
 
 
+@pytest.mark.parametrize("old_unread", [True, False])
+def test_a_new_notice_with_the_title_of_the_requested_one_is_withheld(
+    tmp_path: Path, old_unread: bool
+) -> None:
+    old = FakeNotice("weekly", "old", unread=old_unread, posted_on="2026/03/25")
+    portal = FakePortal([old])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        new = FakeNotice("weekly", "new")
+        before_request(portal, OPENING, lambda: portal.notices.insert(0, new))
+        result = await desk.service.get_notices(NoticeQuery((a,)))
+        assert failures(result) == [(a, ErrorCode.IDENTITY_MISMATCH)]
+        assert unread(portal) == [True, old_unread]
+        assert desk.archive.journal() == []
+        assert texts(await desk.service.get_notices(NoticeQuery((a,)))) == ["old"]
+        assert unread(portal) == [True, old_unread]
+
+    Desk(tmp_path, portal).run(scenario)
+
+
 def test_a_new_one_of_like_notices_that_was_opened_by_mistake_is_reported(tmp_path: Path) -> None:
     portal = FakePortal([FakeNotice("a"), FakeNotice("weekly", unread=False)])
 

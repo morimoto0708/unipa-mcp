@@ -299,11 +299,10 @@ The name and address of the university stay in git-ignored files. They must not 
   - Let the time of confirmation move on only if the archived files were compared
   - Done when tests cover an archived file, a file that could not be compared, a file that arrives later, and a temporary copy
   - _Requirements: 4.10_
-- [ ] 6.8 Compare the date of the list when a notice is opened
+- [x] 6.8 Compare the date of the list when a notice is opened
   - Count in the archive of the deployed server how many notices have a list date that is not the first day of their posting period; the Student runs the command and reports only the numbers
   - If there is none, let `NoticeBoard.open` treat a different date as `IdentityMismatch`; otherwise leave the code as it is and record the risk in `design.md` as accepted
   - Done when the numbers are recorded in `research.md`, and either a test covers a new notice with the same title or the risk is accepted
-  - _Blocked: Student action_
   - _Boundary: NoticeBoard_
   - _Depends: 6.5_
   - _Requirements: 6.9, 7.1_

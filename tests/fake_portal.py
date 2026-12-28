@@ -342,7 +342,7 @@ class FakePortal:
             "カテゴリ": escape(notice.category),
             "件名": escape(notice.title),
             "本文": f'<div class="fr-box fr-view">{notice.body}</div>',
-            "掲示期間": "<span>2026/04/01(水) 09:00</span><span class='fromto'>～</span>"
+            "掲示期間": f"<span>{notice.posted_on}(水) 09:00</span><span class='fromto'>～</span>"
             "<span>2026/04/30(木) 17:00</span>",
         }
         table = "".join(
