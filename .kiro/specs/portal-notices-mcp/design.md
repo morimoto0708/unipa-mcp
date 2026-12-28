@@ -36,7 +36,7 @@ One Python process runs in one container. It answers MCP tool calls, fetches fro
 - Runtime libraries: `mcp`, `httpx2`, `beautifulsoup4`, `html5lib`, `pydantic`, `uvicorn`, and Starlette as provided by `mcp`. Anything else needs a design change.
 - External system: the configured portal origin only. No other outbound connection.
 - Import direction (left is lowest; a module imports only from modules to its left):
-  `models → config → pages, matching → archive, pacer → session → board → service → tools → app → __main__`
+  `models → config → first_start, pages, matching → archive, pacer → session → board → service → tools → app → __main__`
 - `session` and `pacer` must not import `archive` or mention notices, so that later specs can reuse them. They receive a `StateStore` (see Pacer), which `Archive` implements and `App` passes in.
 
 ### Revalidation Triggers
@@ -75,6 +75,10 @@ graph TB
     Service --> Matching
     Service --> Archive
     Service --> Board
+    Service --> Session
+    Service --> Pacer
+    Board --> Matching
+    Archive --> Matching
     Board --> Pages
     Board --> Session
     Session --> Pages
@@ -128,8 +132,9 @@ src/notices_mcp/
 └── app.py             # App: wiring, lifespan, token check, health route, logging setup
 tests/
 ├── fake_portal.py     # In-memory RX portal used as an httpx2 mock transport
-├── pages/             # Hand-made HTML with invented text; never real pages
-└── test_<module>.py   # One per module, plus test_end_to_end.py
+├── support.py         # Fake clock, state store, and the wired layers
+├── conftest.py        # Shared fixtures
+└── test_<module>.py   # One or more per module, plus test_end_to_end.py; invented pages only
 tools/
 ├── portal_probe.py    # Portal Verification Gate; run by the Student, not shipped in the image
 └── dummy_archive.py   # Invented notices for client checks (6.4); piped into the container
@@ -149,7 +154,7 @@ README.en.md           # The same in English
 
 ## Portal Verification Gate
 
-The pages after login have never been seen. This gate runs **before** `pages`, `board`, and `matching` are finalized, and its result is recorded in `research.md`. G10 does not affect these modules; it needs a deployed server and is checked during validation.
+The pages after login had never been seen when this was designed. This gate ran **before** `pages`, `board`, and `matching` were finalized, and its result is recorded in `research.md`. G10 does not affect these modules; it needs a deployed server and is checked during validation.
 
 **Procedure**
 - The Student runs `tools/portal_probe.py` on their own machine with their own credentials. It uses the real `Pacer` and `PortalSession`.
@@ -210,7 +215,8 @@ Key decisions:
 - **Like notices after a crash.** The journal holds the list key, the position among the entries with that key, and their number. If the number is the same after the restart, exactly the opened notice is restored. If like notices came or went, nobody can tell which one it was. Then nothing is changed, the notice is reported once, and the entry is removed. If one left and another came, so that the number is the same, the wrong one could be restored; this is accepted as very unlikely.
 - **A list that changes during a call.** After `identity_mismatch` the list is fetched again before the next notice is opened. If the notice that was opened by mistake has a new list key, this list, or that of the restoration, shows it, and it is restored like the others. If it cannot be told from others, or the earlier list was incomplete, nothing is changed and it is reported.
 - **Reserve.** Before each opening, download, or repeated list, `NoticeService` checks that enough of the hourly limit and of the time remains for restoration and confirmation. If not, it starts nothing new. The reserve is two lists of four requests, one request per opened notice, and six for a lost session: the one that shows the loss, the login, and a survey reminder. Seconds per request are measured with the list of the same call. Notices that were read before need no reserve.
-- With `UNAVAILABLE`, unread notices are not opened.
+- With `UNAVAILABLE`, unread notices are not opened. The same holds while restoring fails: if several notices wait for it after an attempt that restored none, the portal may have changed. Then each call still tries to restore those, but opens no other unread notice until one restoration works or nothing is left to restore, for example because the Student has marked them as unread. A single failure does not count, as something can be wrong with that notice alone.
+- An unexpected error during the restoration is logged by its type and does not hide the answer, which names the notices that may still be read.
 - `get_attachment` for an attachment that is not archived uses this same flow, because it has to open the notice.
 
 ### Session and login
@@ -226,10 +232,10 @@ stateDiagram-v2
     Stopped --> NoSession: credentials changed or stop cleared
 ```
 
-- One tool call logs in again at most once. If the session still looks expired, the call reports `portal_session_failed`.
+- One tool call logs in again at most once. If the session still looks expired, the call reports `portal_session_failed` and sends nothing more, not even to restore notices; the journal leaves that to the next call.
 - Rejected means that the login form came back **with an error message** after submitting credentials. A login form without a message, a maintenance page, an HTTP error, or an unknown page means unavailable.
 - The cool-down prevents repeated logins that could lock the account when the cause is unknown. It applies only once credentials were sent; maintenance or a network error before that does not start it.
-- `Stopped` is persisted with a salted `scrypt` fingerprint of the credentials. At startup a different fingerprint clears the stop; the command `clear-login-stop` clears it explicitly. The stop is read from the archive before every login.
+- `Stopped` is persisted with a salted `scrypt` fingerprint of the credentials. At startup a different fingerprint clears the stop; the command `clear-login-stop` clears it explicitly. The stop is read from the archive before every login. If it cannot be stored, it holds until the next start, which then tries the credentials once more.
 - After a login the portal may show a reminder of unanswered surveys (screen `Xup001`) instead of the top page. It has no menu and returns until its only button, 確定, is sent. `PortalSession` sends that button as an ordinary form post, at most 3 times in a row, and then uses the menu. The portal answers the button with the same page and the script call `autoTransition();`, which makes a browser send one more request from `headerForm`. `pages.requested_transition` reads that request from the script, and `PortalSession` sends it.
 - `pages.reminder_confirmation` recognizes the reminder by its screen identifier, its heading, its single button with the exact label and script, and the absence of any other input field. Any other page is never confirmed and ends as `portal_unavailable`.
 
@@ -332,7 +338,7 @@ Signatures below are contracts. Domain types are frozen dataclasses in `models.p
 | `CALL_INTERVAL_SECONDS` | 10 | 0 or more |
 | `REQUEST_INTERVAL_SECONDS` | 1 | 0 or more |
 | `REQUESTS_PER_HOUR` | 200 | 30 or more, so that one login, one fetch, and its reserve always fit |
-| `RESPONSE_TIME_SECONDS` | 60 | 30 to 230; claude.ai stops waiting at 240 |
+| `RESPONSE_TIME_SECONDS` | 60 | 30 to 230; claude.ai stops waiting at 240. At least `CALL_INTERVAL_SECONDS` plus 20 times `REQUEST_INTERVAL_SECONDS` (counted as 0.5 or more): the list, one opened notice, and the reserve; with less, no unread notice could ever be fetched |
 | `MAX_TEXT_CHARS` | 100000 | 10000 or more; claude.ai accepts about 150,000 per result |
 | `MAX_BINARY_BYTES` | 5000000 | 1 or more; adjusted by G10 |
 | `MAX_ARCHIVE_FILE_BYTES` | 0 | 0 means unlimited |
@@ -368,7 +374,7 @@ def body_to_text(body_html: str) -> str: ...
 ```
 - `parse_list` reads each entry's flags from inside that entry. `get-unipa` reads them from the whole panel and so returns the first entry's flags for every notice; do not copy this.
 - `parse_detail` needs all five labels. The two recorded notices had no other rows; if one appears, its label and value are added to the end of the body, so that nothing gets lost. If the button for attachments is there but their list is not in the page, that is an unexpected structure, so attachments are never left out silently.
-- `body_to_text` keeps paragraphs and line breaks, writes links as `text (URL)`, table rows as lines with ` | ` between cells, and images as `[image: alt]`.
+- `body_to_text` keeps paragraphs and line breaks, writes links as `text (URL)`, table rows as lines with ` | ` between cells, and images as `[image: alt]`. A row stays on one line, so breaks within a cell become spaces (3.3).
 
 #### Pacer
 
@@ -392,7 +398,7 @@ class Pacer:
 ```
 - `lane` admits one tool call at a time and waits until `CALL_INTERVAL_SECONDS` have passed since the previous call entered. Raises `DeadlineReached` if the wait would exceed the deadline.
 - `request_slot` is called once per HTTP request, redirects included. It waits for the request interval, records the request time, and raises `HourlyLimitReached` when the rolling hour is full.
-- Request times are persisted, so a restart does not reset the hourly limit. If they cannot be written, they are kept in memory.
+- Request times are persisted, so a restart does not reset the hourly limit, and both intervals go on from the last request. If they cannot be written, they are kept in memory.
 
 #### PortalSession
 
@@ -409,12 +415,15 @@ class PortalSession:
     async def update(self, html: str, fields: Mapping[str, str], call: CallContext) -> str: ...
     def download(self, request: DownloadRequest, call: CallContext
                  ) -> AbstractAsyncContextManager[DownloadStream]: ...
+    def stop_downloads(self) -> None: ...                     # at shutdown
+    def login_stopped(self) -> bool: ...
+def clear_login_stop(store: StateStore) -> bool: ...          # for the command
 ```
-- `CallContext` carries the deadline and whether this call has already logged in again.
+- `CallContext` carries the deadline, whether this call has already logged in again, and whether the new session has failed as well.
 - `open_page` may log in again and repeat itself. `submit` and `download` depend on the page currently open, so on expiry they raise `SessionExpired`, and `NoticeService` restarts from a fresh list, once per call.
 - Tokens and `ViewState` are taken from each response and sent with the next request. Requests ask for full pages, not partial ones, except where the real portal needs a partial request, such as すべて表示する. `update` sends one and returns the open page with the changed parts and new tokens put in, so that the parsers always work on whole pages.
 - Redirects are followed manually and only within the origin of `PORTAL_BASE_URL`; credentials are sent only to that origin. TLS verification is always on.
-- Raises `PortalUnavailable`, `CredentialsRejected`, `LoginStopped`, `SessionExpired`, `HourlyLimitReached`, `DeadlineReached`.
+- Raises `PortalUnavailable`, `CredentialsRejected`, `LoginStopped`, `SessionExpired`, `SessionFailed`, `HourlyLimitReached`, `DeadlineReached`.
 
 #### NoticeBoard
 
@@ -434,6 +443,7 @@ class NoticeBoard:
 - Every request that sends `funcForm` from the list carries `pages.browser_fields`. The checkboxes of the list hold the read state of each notice, and in a form a missing one means switched off.
 - `open`, `download`, and `restore_unread` work with the entries of the latest `fetch_list`. If the page is newer, an entry is found again by its list key and its place among entries with the same key; if their number has changed, it is `identity_unconfirmed`.
 - `restore_unread` fetches a fresh list first if a notice was opened since the last one, because the toggle is proven only from there. One fresh list serves all restorations of a call. The answer to the toggle shows the new state; without it the call raises `UnreadNotRestored`.
+- Before a notice is opened, the parts of the page that show the previous one and its files are emptied. If the answer lacks them, that is an unexpected structure, and never the content of the previous notice.
 - If the detail has another title, `open` raises `IdentityMismatch` with that title and the listed notices it may have opened instead, so that `NoticeService` can restore them too.
 - For a leftover journal entry, `NoticeService` passes the entry with `unread=True`, since the journal proves the earlier state.
 - Allowed portal writes are login and `restore_unread`. `NoticeBoard` has no other state-changing operation, and `restore_unread` is refused for a notice that was read before the call.
@@ -453,7 +463,7 @@ def surely_same(old: VersionContent, new: VersionContent) -> bool: ...   # for a
 - On an incomplete list every entry is `Ambiguous`, because the hidden part could hold a like notice. Such a list leaves the known notices as they are, unless it shows several entries with one key.
 - An ambiguous entry is always fetched. If its content equals a candidate (`surely_same`), it **is** that record. A file whose hash is known on only one side does not count as equal here. Otherwise it is registered as a separate notice, because an update and a different notice with the same title cannot be told apart.
 - Until then an ambiguous entry has a provisional identifier (`p-…`) that is valid only in memory. The response to `get_notices` returns the permanent `id` together with `requested_id`.
-- `same_content` compares SHA-256 hashes: one over the normalized title, body text, sender, category, and period, and one per attachment. If either side of an attachment has no content hash, its file name and displayed size are compared instead. Tokens, element IDs, and raw HTML are not part of any hash.
+- `same_content` compares SHA-256 hashes: one over the normalized title, body text, sender, category, and period, and one per attachment. If either side of an attachment has no content hash, its file name and displayed size are compared instead; if the archived one had a hash, the answer names it in an `attachment_failed` failure, because a change could go unnoticed. Tokens, element IDs, and raw HTML are not part of any hash.
 - Known limits: two notices that share title, date, category, text, and the names and sizes of their files cannot be told apart if the content of these files is known for neither. If a notice's title, posting date, or category itself changes, it appears as a new notice, and the old one as no longer posted.
 
 #### Archive
@@ -488,11 +498,11 @@ class Archive:
 - **Settling**: after an ambiguous entry was fetched, `settle` records which notice it is, or registers a new one. It counts as posted only if no other entry of the list shares its key; then other records of the key that never had content are dropped. Otherwise it stays `unconfirmed`, because once one of several like notices leaves the portal, nothing tells which one is left (6.9).
 - A failed write changes nothing and raises `ArchiveError`, which quotes no content. A journal entry may have a provisional identifier, so it does not refer to `notices`.
 - **Files before rows**: a blob is written to `cache/`, flushed, and renamed to its hash. The version and attachment rows are then committed in one transaction. `cache/` is emptied at startup.
-- **Capacity**: usage is the size of the database and all blobs. An item that would pass `ARCHIVE_LIMIT_MB`, or leave less than 50 MB free on the disk, is not archived, and archiving stops. The 50 MB keep the catalog, journal, and login state writable. A stop caused by the limit is re-evaluated at startup, and one caused by the disk at every call.
+- **Capacity**: usage is the size of the database and all blobs. An item that would pass `ARCHIVE_LIMIT_MB`, or leave less than 50 MB free on the disk, is not archived, and archiving stops. A file that is there already needs no room, which only its hash shows; one that is larger than all stored files together is refused at once. The 50 MB keep the catalog, journal, and login state writable. A stop caused by the limit is re-evaluated at startup, and one caused by the disk at every call.
 - An unchanged notice keeps its version and the identifiers of its attachments, also if the fetched ones got new identifiers. While archiving is stopped, the time of confirmation is still updated.
 - **Not archived**: attachments have the status `archived`, `too_large`, `capacity`, or `failed`. When such an attachment is fetched later and archiving is possible again, it is archived then.
 - **Spool**: attachments that are not archived are kept in the container's temporary directory for 30 minutes, up to `SPOOL_LIMIT_MB`, oldest removed first. Parts of one download are served from there without new portal requests. A file larger than the spool is refused with `attachment_too_large_to_relay`.
-- If a catalog write fails, the result is still returned from memory, and an alert is raised.
+- If a catalog write fails, the result is still returned from memory, and an alert is raised. The list then takes the states from the portal instead of the catalog.
 
 ### Application
 
@@ -554,7 +564,7 @@ All tools are registered with `structured_output=False` and `read_only_hint=True
 - Binary: `EmbeddedResource` with `blob`, or `ImageContent` for images. Its URI is `attachment://{id}/{encoded file name}`.
 - Base64: parts of at most `MAX_TEXT_CHARS`, cut at multiples of 4 characters. The cursor holds the offset and the content hash; a different hash gives `attachment_changed`.
 - A part of the list ends before `MAX_TEXT_CHARS` is exceeded, also if `limit` is higher; `next_cursor` goes on from there.
-- If several notices together exceed `MAX_TEXT_CHARS`, those that do not fit are reported as `response_too_large` and can be requested separately. If one body alone exceeds it, the body is cut, and `body_truncated` and `body_total_chars` say so.
+- If several notices together exceed `MAX_TEXT_CHARS`, those that do not fit are reported as `response_too_large` and can be requested separately, with `force` if an update could not be archived. If one body alone exceeds it, the body is cut, and `body_truncated` and `body_total_chars` say so.
 
 **Error envelope**: the server class overrides `MCPServer.call_tool`. It also refuses arguments that the tool does not have, which the SDK would ignore. The SDK otherwise returns argument errors without alerts, and logs unexpected exceptions with their message and traceback, which could contain notice text. The override returns `invalid_arguments` with field names, or `internal_error`, and logs only the exception type and code location. Both behaviors were verified with SDK 2.4.1.
 
@@ -589,7 +599,7 @@ erDiagram
 | `attachments` | `id` PK, `notice_id` and `version` FK, `position`, `file_name`, `media_type`, `size`, `displayed_size`, `sha256` (null if not archived), `status` |
 | `restore_journal` | `notice_id` PK, `list_key`, `position`, `total`, `opened_at` |
 | `portal_requests` | `sent_at` (rows older than one hour are removed) |
-| `state` | `key` PK, `value`: `login_stop`, `last_complete_list_at` |
+| `state` | `key` PK, `value`: `login_stop`, `last_complete_list_at`, `survey_reminder` (at the latest login) |
 
 - Files: `archive.db`, `blobs/<first 2 hex digits>/<sha256>`, `cache/`. Directories have mode 0700 and files 0600.
 - A notice is *archived* if it has a complete version. Only incomplete versions are ever deleted; complete versions and blobs never are.
@@ -610,7 +620,7 @@ erDiagram
 | `not_completed` | Deadline or reserve | Partial result, `retry: true` |
 | `no_longer_posted` | Not on the fresh list | Archived content if any |
 | `identity_mismatch`, `identity_unconfirmed` | Wrong or ambiguous notice | Content withheld |
-| `unread_protected` | `UnreadMode.UNAVAILABLE` | Unread notice not opened |
+| `unread_protected` | `UnreadMode.UNAVAILABLE`, or restoring fails for several notices | Unread notice not opened |
 | `unread_not_restored` | Restoration not confirmed | Content returned; journal entry kept for the next call |
 | `internal_error` | Unexpected exception | No detail in the response; type and location in the log |
 | `attachment_failed`, `attachment_changed`, `attachment_too_large_to_relay`, `response_too_large` | Attachment and size limits | Reason and next step |
@@ -656,7 +666,6 @@ Tests run against `fake_portal.py`, which imitates login, tokens, expiry, unread
 - The development user cannot use Docker, so the Administrator runs the container tests or grants access.
 
 ## Open Questions and Risks
-- Results of G1 to G10. G1, G5, and G8 can stop the work; G3 can limit it to notices that are already read.
-- Whether G5 is needed depends on G4. If only titles are available, the requirement has to be revised with the Student.
+- G10: up to what size claude.ai reads a binary attachment. G1 to G9 are answered in `research.md`.
 - If the Student opens a notice in a browser during the few seconds between the list and the restoration, the server marks it as unread again. The same can happen after a crash. This is accepted.
 - If a new notice with the title of the requested one is posted in the seconds between the list and the opening, and the portal finds a notice by its position on the current list and not on the one it sent, the new one is returned as the old one and stays read. The date cannot be checked, because it is not known whether the date of the list is always the first day of the posting period; 6.5 finds that out.

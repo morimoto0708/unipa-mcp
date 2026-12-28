@@ -21,7 +21,8 @@
 
 # --- Answers ---
 
-# Longest time for one tool call, 30 to 230
+# Longest time for one tool call, 30 to 230, and at least CALL_INTERVAL_SECONDS plus 20 times
+# REQUEST_INTERVAL_SECONDS (counted as 0.5 or more). Raise it if the portal is slow and calls end as "not_completed"
 # RESPONSE_TIME_SECONDS = 60
 # Most characters of portal content in one answer, 10000 or more
 # MAX_TEXT_CHARS = 100000

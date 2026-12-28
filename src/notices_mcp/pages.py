@@ -30,6 +30,7 @@ PASSWORD_FIELD = "loginForm:password"  # noqa: S105  the name of the field, not 
 ALL_TAB = "全表示"
 
 _DETAIL_FORM = "bsd00702:ch"
+_NOTICE_PANELS = ("bsd00702:dialogPanel", "pkx02201:dialogPanel")  # of a notice, of its files
 _DETAIL_ROWS = ("件名", "差出人", "カテゴリ", "掲示期間", "本文")
 FILES_FORM = "pkx02201:ch"
 
@@ -275,6 +276,18 @@ def open_all_tab(html: str) -> dict[str, str]:
         "funcForm:tabArea_newTab": _attribute(panels[ALL_TAB], "id"),
         "funcForm:tabArea_tabindex": index,
     }
+
+
+def without_notice(html: str) -> str:
+    """The page without the notice that was opened last, and without its files.
+
+    So an answer that lacks the next one cannot be mistaken for it.
+    """
+    page = parse(html)  # not the cached copy, because it is changed here
+    for name in _NOTICE_PANELS:
+        if panel := page.find(id=name):
+            panel.clear()
+    return str(page)
 
 
 def show_files(html: str) -> dict[str, str] | None:

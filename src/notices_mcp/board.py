@@ -28,6 +28,7 @@ from notices_mcp.pages import (
     parse_list,
     show_all,
     show_files,
+    without_notice,
 )
 from notices_mcp.session import DownloadRequest, DownloadStream, PortalPage, PortalSession
 
@@ -74,6 +75,7 @@ class NoticeBoard:
         target = self._locate(entry)
         self._outdated = True
         self._files = ()
+        self._html = without_notice(self._html)
         await self._update({**browser_fields(self._html, _LIST_FORM), **target.open_fields}, call)
         if fields := show_files(self._html):
             await self._update(fields, call)

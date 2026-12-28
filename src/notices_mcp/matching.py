@@ -54,7 +54,14 @@ def _match(entry: ListEntry, candidates: tuple[CatalogRecord, ...], *, alone: bo
 
 
 def same_content(old: VersionContent, new: VersionContent) -> bool:
-    return text_hash(old) == text_hash(new) and pair_attachments(old, new) is not None
+    return same_files(old, new) is not None
+
+
+def same_files(
+    old: VersionContent, new: VersionContent
+) -> list[tuple[StoredAttachment, StoredAttachment]] | None:
+    """The pairs of files if the content is the same, or else None."""
+    return pair_attachments(old, new) if text_hash(old) == text_hash(new) else None
 
 
 def surely_same(old: VersionContent, new: VersionContent) -> bool:
@@ -62,7 +69,7 @@ def surely_same(old: VersionContent, new: VersionContent) -> bool:
 
     A file whose content is known for only one of them could differ.
     """
-    pairs = pair_attachments(old, new) if text_hash(old) == text_hash(new) else None
+    pairs = same_files(old, new)
     return pairs is not None and all(bool(a.sha256) == bool(b.sha256) for a, b in pairs)
 
 
@@ -85,17 +92,27 @@ def pair_attachments(
     """Pair the same files of two versions, in any order. None if any file differs."""
     if len(old.attachments) != len(new.attachments):
         return None
-    left = list(new.attachments)
-    pairs: list[tuple[StoredAttachment, StoredAttachment]] = []
-    for file in old.attachments:
-        same = [other for other in left if _same_file(file, other)]
-        if not same:
-            return None
-        # Prefer the file of the same name, in case several have the same content.
-        chosen = max(same, key=lambda other: other.file_name == file.file_name)
-        left.remove(chosen)
-        pairs.append((file, chosen))
-    return pairs
+    pairs: dict[int, StoredAttachment] = {}  # by the position of the new file
+
+    def place(file: StoredAttachment, asked: set[int]) -> bool:
+        """Find a partner; if it is taken, the other file has to find another one."""
+
+        def closeness(position: int) -> tuple[bool, bool]:
+            other = new.attachments[position]
+            return other.sha256 == file.sha256, other.file_name == file.file_name
+
+        for position in sorted(range(len(new.attachments)), key=closeness, reverse=True):
+            if position in asked or not _same_file(file, new.attachments[position]):
+                continue
+            asked.add(position)
+            if position not in pairs or place(pairs[position], asked):
+                pairs[position] = file
+                return True
+        return False
+
+    if not all(place(file, set()) for file in old.attachments):
+        return None
+    return [(file, new.attachments[position]) for position, file in sorted(pairs.items())]
 
 
 def _same_file(old: StoredAttachment, new: StoredAttachment) -> bool:

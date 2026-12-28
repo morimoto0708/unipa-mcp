@@ -269,3 +269,27 @@ def test_the_smallest_hourly_limit_still_allows_to_fetch_a_notice(tmp_path: Path
     )
     assert isinstance(minimum, int)
     Desk(tmp_path, portal, per_hour=minimum).run(scenario)
+
+
+def test_the_smallest_response_time_allows_to_fetch_a_notice(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a", "text")])
+
+    async def scenario(desk: Desk) -> None:
+        desk.service._response_seconds = 30  # pyright: ignore[reportPrivateUsage]
+        [a] = await listed(desk)
+        assert texts(await timed(desk, a)) == ["text"]  # right after the list
+
+    Desk(tmp_path, portal).run(scenario)
+
+
+def test_a_portal_that_is_too_slow_points_to_the_setting(tmp_path: Path) -> None:
+    portal = FakePortal([FakeNotice("a")])
+
+    async def scenario(desk: Desk) -> None:
+        [a] = await listed(desk)
+        slow_down(desk, lambda _: 5)
+        [failure] = (await timed(desk, a)).failures
+        assert failure.code is NOT_COMPLETED
+        assert "RESPONSE_TIME_SECONDS" in failure.message
+
+    Desk(tmp_path, portal).run(scenario)

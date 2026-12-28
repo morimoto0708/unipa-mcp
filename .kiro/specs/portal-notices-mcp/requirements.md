@@ -92,7 +92,7 @@ Terms used in this document:
 #### Acceptance Criteria
 1. When `get_notices` is called with 1 to 10 notice identifiers, the Notices MCP Server shall return the content of each requested notice.
 2. The Notices MCP Server shall return the following for each notice: title, body as readable text, sender, category, posting period, the time the content was fetched, and whether the content came from the archive or the portal.
-3. The Notices MCP Server shall preserve paragraph breaks, line breaks, and link addresses when it converts a body to text.
+3. The Notices MCP Server shall preserve paragraph breaks, line breaks, and link addresses when it converts a body to text. Inside a table it shall keep each row on one line instead, so that breaks within a cell become spaces.
 4. When a requested notice is archived and no forced fetch is specified, the Notices MCP Server shall return the archived content without accessing the portal for that notice.
 5. When a requested notice is not archived, the Notices MCP Server shall fetch it from the portal, archive it, and return it.
 6. When a forced fetch is specified for a notice that is still posted, the Notices MCP Server shall fetch the notice and its attachments from the portal again even if it is archived.

@@ -374,7 +374,9 @@ def test_alerts_tell_what_the_administrator_has_to_do(tmp_path: Path) -> None:
             AlertCode.LOGIN_STOPPED,
             AlertCode.ARCHIVE_WRITE_FAILED,
         }
-        assert "clear-login-stop" in alerts[AlertCode.LOGIN_STOPPED].administrator_action
+        action = alerts[AlertCode.LOGIN_STOPPED].administrator_action
+        for part in ("PORTAL_PASSWORD", "docker compose up -d", "clear-login-stop"):
+            assert part in action
         assert all(alert.message and alert.administrator_action for alert in alerts.values())
 
     Desk(tmp_path, portal).run(scenario)

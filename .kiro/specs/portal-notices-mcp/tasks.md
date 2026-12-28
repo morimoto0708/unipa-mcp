@@ -288,6 +288,13 @@ The name and address of the university stay in git-ignored files. They must not 
   - _Blocked: Student action_
   - _Depends: 6.3, 6.4_
   - _Requirements: 4.2, 4.5, 7.1, 8.3_
+- [x] 6.6 Fix the findings of the final validation
+  - Never show the text or files of the notice that was opened before, name attachments that could not be compared, and count an archived file only once
+  - Keep one vanished record or an unexpected error in the restoration from ending the whole call
+  - Send nothing after a new session has failed, and open no unread notices while restoring fails for several
+  - Refuse intervals that leave no time to fetch an unread notice, and name steps in alerts that work
+  - Done when a test that failed before covers each finding, and the findings are recorded in `research.md`
+  - _Requirements: 1.6, 1.7, 1.12, 2.3, 2.4, 3.3, 3.10, 5.5, 6.1, 6.4, 6.9, 7.3, 7.4, 8.1, 8.2, 8.3, 8.9, 9.7, 10.2_
 
 ## Implementation Notes
 
@@ -318,4 +325,5 @@ The name and address of the university stay in git-ignored files. They must not 
 - `Tag.get_text()` is empty for scripts parsed by `html5lib`; use `.string`.
 - After its shutdown, uvicorn raises the signal again, so nothing placed after `Server.run` is reached unless a handler turns SIGTERM into an exit.
 - `test_end_to_end.py` lets every portal request and every public method of the layers fail once, with private text in the exception. A new public method is covered by itself; text that a failure may carry must contain `marker`.
+- Before `NoticeBoard.open` sends its request it empties the notice panels of the page, because `PortalSession.update` keeps every part that an answer lacks.
 - Run the checks with `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, and `uv run pyright`.

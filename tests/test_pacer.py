@@ -190,3 +190,20 @@ def test_it_is_known_when_several_requests_will_be_possible() -> None:
         assert pacer.available_at(99) == pacer.available_at(5)  # more is never possible
 
     asyncio.run(scenario())
+
+
+def test_the_intervals_survive_a_restart() -> None:
+    async def scenario() -> None:
+        clock, store = FakeClock(), MemoryStateStore()
+        deadline = Deadline.after(60, clock)
+        async with make_pacer(clock, store).lane(deadline):
+            await make_pacer(clock, store).request_slot(deadline)
+        clock.elapsed += 0.25
+        after = make_pacer(clock, store)
+        await after.request_slot(deadline)
+        assert clock.elapsed == 1
+        after = make_pacer(clock, store)
+        async with after.lane(deadline):
+            assert clock.elapsed == 11
+
+    asyncio.run(scenario())

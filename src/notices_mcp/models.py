@@ -252,6 +252,7 @@ class CallContext:
 
     deadline: Deadline
     relogin_used: bool = False
+    session_failed: bool = False  # nothing more may be sent
 
 
 class StateStore(Protocol):
